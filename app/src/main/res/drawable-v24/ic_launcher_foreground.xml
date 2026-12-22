@@ -1,45 +1,88 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- TX 方向（青色）：字母 TX + 右向箭头 -->
+
+    <!-- 底部柔和投影（增强立体层次） -->
     <path
-        android:pathData="M28,38 H40 M34,38 V52"
-        android:strokeColor="#FF03DAC5"
+        android:fillColor="#40040B1A"
+        android:pathData="M36,35.5 H72 C78.2,35.5 82.0,40.2 80.8,46.2 L76.6,68.8 C75.7,73.7 71.4,77.5 66.4,77.5 H41.6 C36.6,77.5 32.3,73.7 31.4,68.8 L27.2,46.2 C26.0,40.2 29.8,35.5 36,35.5 Z" />
+
+    <!-- DB9 串口梯形外壳（玻璃深色内腔 + 发光青白描边） -->
+    <path
+        android:fillColor="#B8071426"
+        android:pathData="M36,33 H72 C78.2,33 82.0,37.7 80.8,43.7 L76.6,66.3 C75.7,71.2 71.4,75 66.4,75 H41.6 C36.6,75 32.3,71.2 31.4,66.3 L27.2,43.7 C26.0,37.7 29.8,33 36,33 Z"
+        android:strokeWidth="2.8">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="80"
+                android:endY="75"
+                android:startX="28"
+                android:startY="33"
+                android:type="linear">
+                <item
+                    android:color="#E6E0F2FE"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FF38BDF8"
+                    android:offset="0.5" />
+                <item
+                    android:color="#FF2DD4BF"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 顶部内壁玻璃高光线 -->
+    <path
+        android:pathData="M37,35.8 H71"
+        android:strokeColor="#33FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.2" />
+
+    <!-- TX 上行数字脉冲 + 右向箭头（青绿渐变，代表发送信号） -->
+    <path
+        android:pathData="M37,46.5 H44 V41 H53 V46.5 H69.5"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:strokeWidth="5" />
+        android:strokeWidth="3.6">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="71"
+                android:endY="46.5"
+                android:startX="37"
+                android:startY="41"
+                android:type="linear">
+                <item
+                    android:color="#FF2DD4BF"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FF38BDF8"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
     <path
-        android:pathData="M44,38 L54,52 M54,38 L44,52"
-        android:strokeColor="#FF03DAC5"
+        android:pathData="M65.5,42 L70.5,46.5 L65.5,51"
+        android:strokeColor="#FF38BDF8"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:strokeWidth="5" />
+        android:strokeWidth="3.6" />
+
+    <!-- RX 下行数字脉冲 + 左向箭头（纯白，与 TX 中心对称，代表接收信号） -->
     <path
-        android:pathData="M60,45 H72 M68,40 L73,45 L68,50"
-        android:strokeColor="#FF03DAC5"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:strokeWidth="5" />
-    <!-- RX 方向（白色）：左向箭头 + 字母 RX -->
-    <path
-        android:pathData="M36,67 H48 M41,62 L36,67 L41,72"
+        android:pathData="M71,61.5 H64 V67 H55 V61.5 H38.5"
         android:strokeColor="#FFFFFFFF"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:strokeWidth="5" />
+        android:strokeWidth="3.6" />
     <path
-        android:pathData="M54,74 V60 H60 A4,4 0 0 1 60,68 H54 M59,68 L65,74"
+        android:pathData="M42.5,57 L37.5,61.5 L42.5,66"
         android:strokeColor="#FFFFFFFF"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:strokeWidth="5" />
-    <path
-        android:pathData="M69,60 L79,74 M79,60 L69,74"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:strokeWidth="5" />
+        android:strokeWidth="3.6" />
 </vector>

@@ -5,6 +5,8 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- 深邃科技蓝青渐变底色 -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -14,10 +16,49 @@
                 android:startY="0"
                 android:type="linear">
                 <item
-                    android:color="#FF13224A"
+                    android:color="#FF0B132B"
                     android:offset="0.0" />
                 <item
+                    android:color="#FF0F294A"
+                    android:offset="0.52" />
+                <item
                     android:color="#FF0E7490"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 柔和径向环境光晕（左上青蓝光） -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="36"
+                android:centerY="30"
+                android:gradientRadius="62"
+                android:type="radial">
+                <item
+                    android:color="#3838BDF8"
+                    android:offset="0.0" />
+                <item
+                    android:color="#0038BDF8"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 右下青绿补光 -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="82"
+                android:centerY="84"
+                android:gradientRadius="52"
+                android:type="radial">
+                <item
+                    android:color="#302DD4BF"
+                    android:offset="0.0" />
+                <item
+                    android:color="#002DD4BF"
                     android:offset="1.0" />
             </gradient>
         </aapt:attr>

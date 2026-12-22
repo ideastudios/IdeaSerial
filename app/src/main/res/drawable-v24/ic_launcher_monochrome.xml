@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Android 13+ Material You 单色主题图标：DB9 梯形轮廓 + 双向数字脉冲 -->
+    <path
+        android:pathData="M36,33 H72 C78.2,33 82.0,37.7 80.8,43.7 L76.6,66.3 C75.7,71.2 71.4,75 66.4,75 H41.6 C36.6,75 32.3,71.2 31.4,66.3 L27.2,43.7 C26.0,37.7 29.8,33 36,33 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.2" />
+
+    <!-- TX 上行脉冲 -->
+    <path
+        android:pathData="M37,46.5 H44 V41 H53 V46.5 H69.5 M65.5,42 L70.5,46.5 L65.5,51"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.6" />
+
+    <!-- RX 下行脉冲 -->
+    <path
+        android:pathData="M71,61.5 H64 V67 H55 V61.5 H38.5 M42.5,57 L37.5,61.5 L42.5,66"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.6" />
+</vector>
