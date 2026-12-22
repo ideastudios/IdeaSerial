@@ -1,5 +1,11 @@
 # 路线图 / Roadmap
 
+## ✅ v0.2.3 已完成
+
+- 全新品牌 Logo 与 Banner：DB9 梯形串口外壳 + TX/RX 双向数字脉冲，新增 Android 13+ Material You 专用单色图标
+- 稳定性与兼容性修复：修复 USB 权限授权判断错误及 Android 14 `PendingIntent` 崩溃、Hex 非法输入崩溃、Native 串口 FD 重复关闭、多处多线程竞态及文件发送断连处理
+- 体验优化：多 Tab 同步全局 Hex/快捷命令、文件读取与日志保存移至后台线程、多块同型号 USB 串口板区分、日志列表时间戳对象复用
+
 ## ✅ v0.2.2 已完成
 
 - 发布签名修复：CI 改用固定正式 keystore 签名（assembleRelease），此后各版本可直接覆盖安装升级；此前 debug 签名的 0.2.0 / 0.2.1 升级时需卸载重装一次
