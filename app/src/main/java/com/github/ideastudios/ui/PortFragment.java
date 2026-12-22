@@ -73,6 +73,7 @@ public class PortFragment extends Fragment {
     private Runnable flushRunnable;
     private boolean autoScroll = true;
     private boolean focusMode;
+    private boolean syncingHex;
     /** UI 数据监听者（同一实例，attach/detach 需做身份比对） */
     private final SerialSession.OnDataListener uiListener = this::onSerialData;
 
@@ -142,6 +143,9 @@ public class PortFragment extends Fragment {
         // Hex 模式（全局显示选项）
         binding.switchHex.setChecked(settings.hexMode);
         binding.switchHex.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (syncingHex) {
+                return;
+            }
             settings.hexMode = isChecked;
             adapter.setDisplayMode(isChecked ? LogAdapter.MODE_HEX : LogAdapter.MODE_TXT);
             if (helper.isOpen() && binding.switchAuto.isChecked()) {
@@ -211,8 +215,26 @@ public class PortFragment extends Fragment {
     public void onResume() {
         super.onResume();
         markSeen();
+        syncGlobalSettings();
         refreshPortState();
         startFlush();
+    }
+
+    /** 同步多 Tab 共享的全局配置（Hex 模式、快捷命令库） */
+    private void syncGlobalSettings() {
+        if (binding == null) {
+            return;
+        }
+        if (binding.switchHex.isChecked() != settings.hexMode) {
+            syncingHex = true;
+            try {
+                binding.switchHex.setChecked(settings.hexMode);
+            } finally {
+                syncingHex = false;
+            }
+        }
+        adapter.setDisplayMode(settings.hexMode ? LogAdapter.MODE_HEX : LogAdapter.MODE_TXT);
+        buildChips();
     }
 
     @Override
@@ -322,8 +344,7 @@ public class PortFragment extends Fragment {
         ComAssistantActivity activity = (ComAssistantActivity) requireActivity();
         if (helper.isOpen()) {
             helper.close();
-            updateOpenState(false);
-            updateCounters();
+            refreshPortState();
             return;
         }
         SerialConfig config = settings.ports[portIndex];
@@ -352,15 +373,22 @@ public class PortFragment extends Fragment {
     }
 
     private UsbSerialConnection.UsbPortInfo findUsbInfo(SerialConfig config) {
+        UsbSerialConnection.UsbPortInfo fallback = null;
+        boolean hasDevicePath = config.usbDevicePath != null && !config.usbDevicePath.isEmpty();
         for (UsbSerialConnection.UsbPortInfo info :
                 ((ComAssistantActivity) requireActivity()).listUsbPortInfos()) {
             if (info.device.getVendorId() == config.usbVid
                     && info.device.getProductId() == config.usbPid
                     && info.portIndex == config.usbPortIndex) {
-                return info;
+                if (hasDevicePath && config.usbDevicePath.equals(info.device.getDeviceName())) {
+                    return info;
+                }
+                if (fallback == null) {
+                    fallback = info;
+                }
             }
         }
-        return null;
+        return fallback;
     }
 
     private void doOpen() {
@@ -411,15 +439,27 @@ public class PortFragment extends Fragment {
             toast(getString(R.string.port_not_open));
             return;
         }
+        if (binding.switchHex.isChecked() && !MyFunc.isValidHex(text)) {
+            toast(getString(R.string.invalid_hex));
+            return;
+        }
         byte[] data = binding.switchHex.isChecked()
                 ? MyFunc.HexToByteArr(text) : text.getBytes();
-        helper.send(data);
-        logTx(data);
+        if (data.length == 0) {
+            return;
+        }
+        if (helper.send(data)) {
+            logTx(data);
+        }
     }
 
     private void sendCommand(QuickCommand cmd) {
         if (!helper.isOpen()) {
             toast(getString(R.string.port_not_open));
+            return;
+        }
+        if (cmd.isHex && !MyFunc.isValidHex(cmd.content)) {
+            toast(getString(R.string.invalid_hex));
             return;
         }
         byte[] data = cmd.isHex ? MyFunc.HexToByteArr(cmd.content) : cmd.content.getBytes();
@@ -430,8 +470,9 @@ public class PortFragment extends Fragment {
             withNewline[data.length + 1] = 0x0A;
             data = withNewline;
         }
-        helper.send(data);
-        logTx(data);
+        if (helper.send(data)) {
+            logTx(data);
+        }
     }
 
     /** 发送完成后补一条 TX 日志（走会话层：转屏后由新页面渲染） */
@@ -576,14 +617,24 @@ public class PortFragment extends Fragment {
                 d.spinnerDevice.setSelection(sel);
             }
         } else {
+            int fallbackIdx = -1;
+            boolean hasDevicePath = config.usbDevicePath != null && !config.usbDevicePath.isEmpty();
             for (int i = 0; i < usbInfos.size(); i++) {
                 UsbSerialConnection.UsbPortInfo info = usbInfos.get(i);
                 if (info.device.getVendorId() == config.usbVid
                         && info.device.getProductId() == config.usbPid
                         && info.portIndex == config.usbPortIndex) {
-                    d.spinnerDevice.setSelection(i);
-                    break;
+                    if (hasDevicePath && config.usbDevicePath.equals(info.device.getDeviceName())) {
+                        fallbackIdx = i;
+                        break;
+                    }
+                    if (fallbackIdx < 0) {
+                        fallbackIdx = i;
+                    }
                 }
+            }
+            if (fallbackIdx >= 0) {
+                d.spinnerDevice.setSelection(fallbackIdx);
             }
         }
         d.radioGroupMode.setOnCheckedChangeListener((group, checkedId) -> applyDeviceAdapter.run());
@@ -633,6 +684,7 @@ public class PortFragment extends Fragment {
                         config.usbVid = info.device.getVendorId();
                         config.usbPid = info.device.getProductId();
                         config.usbPortIndex = info.portIndex;
+                        config.usbDevicePath = info.device.getDeviceName();
                         String name = info.device.getProductName();
                         config.usbDeviceName = name != null ? name : info.displayName;
                         config.devicePath = info.displayName;

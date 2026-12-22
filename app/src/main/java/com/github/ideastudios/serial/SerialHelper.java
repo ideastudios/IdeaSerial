@@ -23,13 +23,13 @@ public abstract class SerialHelper {
     private static final int READ_BUFFER_SIZE = 4096;
 
     private final Context appContext;
-    private SerialConfig config = new SerialConfig();
-    private SerialConnection connection;
-    private ReadThread mReadThread;
-    private SendThread mSendThread;
+    private volatile SerialConfig config = new SerialConfig();
+    private volatile SerialConnection connection;
+    private volatile ReadThread mReadThread;
+    private volatile SendThread mSendThread;
     private volatile boolean _isOpen = false;
-    private byte[] _bLoopData = new byte[]{0x30};
-    private int iDelay = 500;
+    private volatile byte[] _bLoopData = new byte[]{0x30};
+    private volatile int iDelay = 500;
     private final AtomicLong rxCount = new AtomicLong();
     private final AtomicLong txCount = new AtomicLong();
     /** 写锁：自动发送线程、手动发送、文件发送可能并发写同一端口 */
@@ -77,29 +77,41 @@ public abstract class SerialHelper {
     //----------------------------------------------------
     public synchronized void close() {
         _isOpen = false;
-        if (mReadThread != null) {
-            mReadThread.interrupt();
+        ReadThread rt = mReadThread;
+        mReadThread = null;
+        if (rt != null) {
+            rt.interrupt();
         }
-        if (mSendThread != null) {
-            mSendThread.interrupt();
+        SendThread st = mSendThread;
+        mSendThread = null;
+        if (st != null) {
+            st.setSuspendFlag();
+            st.interrupt();
         }
-        if (connection != null) {
-            connection.close();
-            connection = null;
+        SerialConnection conn = connection;
+        connection = null;
+        if (conn != null) {
+            conn.close();
         }
     }
 
     //----------------------------------------------------
-    public void send(byte[] bOutArray) {
-        if (!_isOpen || connection == null || bOutArray == null || bOutArray.length == 0) {
-            return;
+    public boolean send(byte[] bOutArray) {
+        if (!_isOpen || bOutArray == null || bOutArray.length == 0) {
+            return false;
         }
         synchronized (writeLock) {
+            SerialConnection conn = connection;
+            if (!_isOpen || conn == null) {
+                return false;
+            }
             try {
-                connection.write(bOutArray);
+                conn.write(bOutArray);
                 txCount.addAndGet(bOutArray.length);
+                return true;
             } catch (IOException e) {
                 e.printStackTrace();
+                return false;
             }
         }
     }
@@ -121,11 +133,15 @@ public abstract class SerialHelper {
         @Override
         public void run() {
             byte[] buffer = new byte[READ_BUFFER_SIZE];
-            while (!isInterrupted() && _isOpen && connection != null) {
+            while (!isInterrupted() && _isOpen) {
+                SerialConnection conn = connection;
+                if (conn == null) {
+                    return;
+                }
                 try {
                     // native 阻塞读：无数据时挂起，天然背压；
                     // USB 超时轮询：无数据返回 0，100ms 一次，不忙等也不丢帧
-                    int size = connection.read(buffer);
+                    int size = conn.read(buffer);
                     if (size > 0) {
                         rxCount.addAndGet(size);
                         byte[] data = new byte[size];
@@ -163,10 +179,13 @@ public abstract class SerialHelper {
                     return;
                 }
                 send(getbLoopData());
-                try {
-                    Thread.sleep(iDelay);
-                } catch (InterruptedException e) {
-                    return;
+                int delay = iDelay;
+                if (delay > 0) {
+                    try {
+                        Thread.sleep(delay);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
                 }
             }
         }
@@ -263,7 +282,7 @@ public abstract class SerialHelper {
     /** 自动发送循环是否处于运行状态（UI 重建后恢复开关状态用） */
     public boolean isAutoSending() {
         SendThread t = mSendThread;
-        return t != null && t.isLoopActive();
+        return _isOpen && t != null && t.isLoopActive();
     }
 
     //----------------------------------------------------

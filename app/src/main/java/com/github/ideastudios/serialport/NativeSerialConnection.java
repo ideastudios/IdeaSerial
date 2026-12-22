@@ -16,9 +16,9 @@ import java.io.OutputStream;
 public class NativeSerialConnection implements SerialConnection {
 
     private final SerialConfig config;
-    private SerialPort serialPort;
-    private InputStream inputStream;
-    private OutputStream outputStream;
+    private volatile SerialPort serialPort;
+    private volatile InputStream inputStream;
+    private volatile OutputStream outputStream;
 
     public NativeSerialConnection(@NonNull SerialConfig config) {
         this.config = config;
@@ -26,15 +26,20 @@ public class NativeSerialConnection implements SerialConnection {
 
     @Override
     public void open() throws IOException {
-        serialPort = new SerialPort(new File(config.devicePath), config.baudRate,
+        SerialPort port = new SerialPort(new File(config.devicePath), config.baudRate,
                 config.dataBits, config.stopBits, config.parity, config.flowControl, 0);
-        inputStream = serialPort.getInputStream();
-        outputStream = serialPort.getOutputStream();
+        serialPort = port;
+        inputStream = port.getInputStream();
+        outputStream = port.getOutputStream();
     }
 
     @Override
     public int read(byte[] buffer) throws IOException {
-        int size = inputStream.read(buffer);
+        InputStream in = inputStream;
+        if (in == null) {
+            throw new IOException("串口未打开");
+        }
+        int size = in.read(buffer);
         if (size < 0) {
             // EOF：设备被系统或其他进程关闭
             throw new IOException("串口流已结束");
@@ -44,17 +49,21 @@ public class NativeSerialConnection implements SerialConnection {
 
     @Override
     public void write(byte[] data) throws IOException {
-        outputStream.write(data);
-        outputStream.flush();
+        OutputStream out = outputStream;
+        if (out == null) {
+            throw new IOException("串口未打开");
+        }
+        out.write(data);
+        out.flush();
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
+        inputStream = null;
+        outputStream = null;
         if (serialPort != null) {
             serialPort.close();
             serialPort = null;
         }
-        inputStream = null;
-        outputStream = null;
     }
 }

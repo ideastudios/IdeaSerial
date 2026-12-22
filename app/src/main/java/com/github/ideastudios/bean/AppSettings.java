@@ -17,8 +17,6 @@ public class AppSettings {
     public boolean showTimestamp = true;
     /** 接收/发送 Hex 模式 */
     public boolean hexMode = false;
-    /** 自动清屏（达到上限行数时） */
-    public boolean autoClear = true;
     /** 发送文件分包大小（字节） */
     public int fileSendChunkSize = 256;
     /** 发送文件分包间隔（毫秒） */

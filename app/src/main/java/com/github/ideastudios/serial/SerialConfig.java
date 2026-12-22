@@ -31,6 +31,8 @@ public class SerialConfig {
     public int usbVid = -1;
     public int usbPid = -1;
     public int usbPortIndex = 0;
+    /** USB 系统设备路径（如 /dev/bus/usb/001/002），用于区分同 VID/PID 的多块串口板 */
+    public String usbDevicePath = "";
     /** USB 设备显示名（如 "CH340"） */
     public String usbDeviceName = "";
 

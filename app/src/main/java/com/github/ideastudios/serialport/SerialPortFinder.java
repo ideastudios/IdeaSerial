@@ -63,19 +63,21 @@ public class SerialPortFinder {
 
     private String[] listFromProcDrivers() {
         List<String> devices = new ArrayList<>();
-        try {
-            LineNumberReader r = new LineNumberReader(new FileReader("/proc/tty/drivers"));
+        try (LineNumberReader r = new LineNumberReader(new FileReader("/proc/tty/drivers"))) {
             String l;
             while ((l = r.readLine()) != null) {
                 // 驱动名可能含空格，不能用 split 提取驱动名
-                String drivername = l.substring(0, 0x15).trim();
-                String[] w = l.split(" +");
+                String drivername = l.length() >= 0x15 ? l.substring(0, 0x15).trim() : l.trim();
+                String[] w = l.trim().split(" +");
                 if ((w.length >= 5) && (w[w.length - 1].equals("serial"))) {
-                    Log.d(TAG, "Found new driver " + drivername + " on " + w[w.length - 4]);
-                    devices.add("/dev/" + w[w.length - 4]);
+                    String devPath = w[w.length - 4];
+                    if (!devPath.startsWith("/")) {
+                        devPath = "/dev/" + devPath;
+                    }
+                    Log.d(TAG, "Found new driver " + drivername + " on " + devPath);
+                    devices.add(devPath);
                 }
             }
-            r.close();
         } catch (IOException e) {
             e.printStackTrace();
         }

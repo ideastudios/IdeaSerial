@@ -38,6 +38,9 @@ public class UsbSerialConnection implements SerialConnection {
      */
     public UsbSerialConnection(@NonNull Context context, @NonNull SerialConfig config) throws IOException {
         this.usbManager = (UsbManager) context.getSystemService(Context.USB_SERVICE);
+        if (this.usbManager == null) {
+            throw new IOException("当前设备不支持 USB Host 服务");
+        }
         this.config = config;
         this.port = findPort(usbManager, config);
     }
@@ -45,8 +48,11 @@ public class UsbSerialConnection implements SerialConnection {
     private static UsbSerialPort findPort(@NonNull UsbManager usbManager, @NonNull SerialConfig config) throws IOException {
         UsbSerialDriver driver = findDriver(usbManager, config);
         List<UsbSerialPort> ports = driver.getPorts();
+        if (ports.isEmpty()) {
+            throw new IOException("USB 串口驱动未暴露可用端口");
+        }
         int index = config.usbPortIndex;
-        if (index >= ports.size()) {
+        if (index < 0 || index >= ports.size()) {
             index = 0;
         }
         return ports.get(index);
@@ -54,11 +60,22 @@ public class UsbSerialConnection implements SerialConnection {
 
     private static UsbSerialDriver findDriver(@NonNull UsbManager usbManager, @NonNull SerialConfig config) throws IOException {
         UsbSerialProber prober = UsbSerialProber.getDefaultProber();
-        for (UsbSerialDriver driver : prober.findAllDrivers(usbManager)) {
+        List<UsbSerialDriver> drivers = prober.findAllDrivers(usbManager);
+        UsbSerialDriver fallback = null;
+        boolean hasDevicePath = config.usbDevicePath != null && !config.usbDevicePath.isEmpty();
+        for (UsbSerialDriver driver : drivers) {
             UsbDevice device = driver.getDevice();
             if (device.getVendorId() == config.usbVid && device.getProductId() == config.usbPid) {
-                return driver;
+                if (hasDevicePath && config.usbDevicePath.equals(device.getDeviceName())) {
+                    return driver;
+                }
+                if (fallback == null) {
+                    fallback = driver;
+                }
             }
+        }
+        if (fallback != null) {
+            return fallback;
         }
         throw new IOException("未找到 USB 串口设备 (VID=" + config.usbVid + " PID=" + config.usbPid + ")");
     }
@@ -69,9 +86,14 @@ public class UsbSerialConnection implements SerialConnection {
         if (deviceConnection == null) {
             throw new IOException("无法打开 USB 设备：请先授予 USB 权限");
         }
-        port.open(deviceConnection);
-        int stopBits = config.stopBits == 2 ? UsbSerialPort.STOPBITS_2 : UsbSerialPort.STOPBITS_1;
-        port.setParameters(config.baudRate, config.dataBits, stopBits, config.parity);
+        try {
+            port.open(deviceConnection);
+            int stopBits = config.stopBits == 2 ? UsbSerialPort.STOPBITS_2 : UsbSerialPort.STOPBITS_1;
+            port.setParameters(config.baudRate, config.dataBits, stopBits, config.parity);
+        } catch (IOException | RuntimeException e) {
+            close();
+            throw e;
+        }
     }
 
     @Override

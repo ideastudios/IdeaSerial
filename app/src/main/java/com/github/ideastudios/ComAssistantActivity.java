@@ -300,8 +300,8 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
             return;
         }
         int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
-        PendingIntent pi = PendingIntent.getBroadcast(this, 0,
-                new Intent(ACTION_USB_PERMISSION), flags);
+        Intent permissionIntent = new Intent(ACTION_USB_PERMISSION).setPackage(getPackageName());
+        PendingIntent pi = PendingIntent.getBroadcast(this, 0, permissionIntent, flags);
         usbManager.requestPermission(device, pi);
     }
 
@@ -322,17 +322,26 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
         }
     }
 
+    @SuppressWarnings("deprecation")
+    @Nullable
+    private static UsbDevice getUsbDeviceExtra(@NonNull Intent intent) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
+        }
+        return intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+    }
+
     private final BroadcastReceiver usbPermissionReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             if (!ACTION_USB_PERMISSION.equals(intent.getAction())) {
                 return;
             }
-            UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+            UsbDevice device = getUsbDeviceExtra(intent);
             if (device == null) {
                 return;
             }
-            boolean granted = intent.getParcelableExtra(UsbManager.EXTRA_PERMISSION_GRANTED) != null;
+            boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
             if (pendingUsbCallback != null) {
                 UsbPermissionCallback callback = pendingUsbCallback;
                 pendingUsbCallback = null;
@@ -344,7 +353,7 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
     private final BroadcastReceiver usbDetachReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+            UsbDevice device = getUsbDeviceExtra(intent);
             if (device == null) {
                 return;
             }
@@ -352,9 +361,12 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
             for (int i = 0; i < PortPagerAdapter.PORT_COUNT; i++) {
                 SerialControl control = session.getControl(i);
                 SerialConfig config = control.getConfig();
+                boolean samePath = config.usbDevicePath == null || config.usbDevicePath.isEmpty()
+                        || config.usbDevicePath.equals(device.getDeviceName());
                 if (control.isOpen() && config.driverType == SerialConfig.DRIVER_USB
                         && config.usbVid == device.getVendorId()
-                        && config.usbPid == device.getProductId()) {
+                        && config.usbPid == device.getProductId()
+                        && samePath) {
                     control.close();
                     closed = true;
                 }
@@ -525,37 +537,47 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
             Toast.makeText(this, R.string.port_not_open, Toast.LENGTH_SHORT).show();
             return;
         }
-        byte[] data;
-        try {
-            InputStream in = getContentResolver().openInputStream(uri);
-            if (in == null) {
-                throw new IOException("无法打开文件");
+        new Thread(() -> {
+            byte[] data;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) {
+                    throw new IOException("无法打开文件");
+                }
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int n;
+                while ((n = in.read(buffer)) > 0) {
+                    bos.write(buffer, 0, n);
+                }
+                data = bos.toByteArray();
+            } catch (IOException | OutOfMemoryError e) {
+                e.printStackTrace();
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(this, getString(R.string.file_read_failed),
+                                Toast.LENGTH_SHORT).show();
+                    }
+                });
+                return;
             }
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            byte[] buffer = new byte[8192];
-            int n;
-            while ((n = in.read(buffer)) > 0) {
-                bos.write(buffer, 0, n);
-            }
-            in.close();
-            data = bos.toByteArray();
-        } catch (IOException e) {
-            e.printStackTrace();
-            Toast.makeText(this, getString(R.string.file_read_failed), Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (data.length == 0) {
-            Toast.makeText(this, getString(R.string.file_empty), Toast.LENGTH_SHORT).show();
-            return;
-        }
-        // 文件数据存静态暂存位（MB 级不能进 Bundle），由参数对话框消费
-        FileSendConfigDialogFragment.setPendingData(data);
-        FileSendConfigDialogFragment dialog = new FileSendConfigDialogFragment();
-        Bundle args = new Bundle();
-        args.putInt(FileSendConfigDialogFragment.ARG_CHUNK, settings.fileSendChunkSize);
-        args.putInt(FileSendConfigDialogFragment.ARG_INTERVAL, settings.fileSendIntervalMs);
-        dialog.setArguments(args);
-        dialog.show(getSupportFragmentManager(), "file_send_config");
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || getSupportFragmentManager().isStateSaved()) {
+                    return;
+                }
+                if (data.length == 0) {
+                    Toast.makeText(this, getString(R.string.file_empty), Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                // 文件数据存静态暂存位（MB 级不能进 Bundle），由参数对话框消费
+                FileSendConfigDialogFragment.setPendingData(data);
+                FileSendConfigDialogFragment dialog = new FileSendConfigDialogFragment();
+                Bundle args = new Bundle();
+                args.putInt(FileSendConfigDialogFragment.ARG_CHUNK, settings.fileSendChunkSize);
+                args.putInt(FileSendConfigDialogFragment.ARG_INTERVAL, settings.fileSendIntervalMs);
+                dialog.setArguments(args);
+                dialog.show(getSupportFragmentManager(), "file_send_config");
+            });
+        }, "file-read").start();
     }
 
     /** 由 FileSendConfigDialogFragment 在参数确认后调用 */
@@ -596,19 +618,30 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
     }
 
     private void onSaveLogTarget(@NonNull Uri uri) {
-        try {
-            OutputStream out = getContentResolver().openOutputStream(uri);
-            if (out == null) {
-                throw new IOException("无法创建文件");
-            }
-            out.write(pendingLogText != null ? pendingLogText.getBytes() : new byte[0]);
-            out.close();
-            Toast.makeText(this, getString(R.string.save_ok), Toast.LENGTH_SHORT).show();
-        } catch (IOException e) {
-            e.printStackTrace();
-            Toast.makeText(this, getString(R.string.save_failed), Toast.LENGTH_SHORT).show();
-        }
+        final String text = pendingLogText;
         pendingLogText = null;
+        new Thread(() -> {
+            try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                if (out == null) {
+                    throw new IOException("无法创建文件");
+                }
+                out.write(text != null ? text.getBytes() : new byte[0]);
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(this, getString(R.string.save_ok),
+                                Toast.LENGTH_SHORT).show();
+                    }
+                });
+            } catch (IOException e) {
+                e.printStackTrace();
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(this, getString(R.string.save_failed),
+                                Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        }, "log-save").start();
     }
 
     //----------------------------------------------------

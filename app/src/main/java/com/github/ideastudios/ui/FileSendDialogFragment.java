@@ -24,10 +24,10 @@ public class FileSendDialogFragment extends DialogFragment implements FileSendTa
     @NonNull
     @Override
     public Dialog onCreateDialog(@Nullable Bundle savedInstanceState) {
+        setCancelable(false);
         task = FileSendTask.current();
         MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(requireContext())
                 .setTitle(getString(R.string.menu_send_file))
-                .setCancelable(false)
                 .setNegativeButton(getString(R.string.dialog_cancel),
                         (d, which) -> {
                             if (task != null) {

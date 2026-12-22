@@ -8,6 +8,7 @@
     <string name="send">Send</string>
     <string name="auto_send">Auto</string>
     <string name="send_hint">Message to send</string>
+    <string name="invalid_hex">Invalid Hex format (only 0-9, A-F and spaces allowed)</string>
     <string name="port_not_open">Port not open</string>
     <string name="need_close_first">Close the port before changing settings</string>
     <string name="open_ok">Port opened</string>

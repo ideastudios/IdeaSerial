@@ -72,12 +72,14 @@ public final class SerialSession {
     /** 写入一条日志（读线程 RX / 发送后 TX 均走此入口）：裁剪落盘并通知 UI 监听者 */
     public void log(int port, ComBean bean) {
         PortState st = ports[port];
-        List<ComBean> logs = st.logs;
-        logs.add(bean);
-        if (logs.size() > LOG_LIMIT) {
-            logs.subList(0, logs.size() - LOG_LIMIT).clear();
+        OnDataListener l;
+        synchronized (st.logs) {
+            st.logs.add(bean);
+            if (st.logs.size() > LOG_LIMIT) {
+                st.logs.subList(0, st.logs.size() - LOG_LIMIT).clear();
+            }
+            l = st.uiListener;
         }
-        OnDataListener l = st.uiListener;
         if (l != null) {
             l.onSerialData(bean);
         }
@@ -101,13 +103,18 @@ public final class SerialSession {
     /** 注销 UI 监听者；仅当当前监听者与传入实例一致时才清除（防旧页面销毁时误清新页面） */
     public void detachUi(int port, OnDataListener listener) {
         PortState st = ports[port];
-        if (st.uiListener == listener) {
-            st.uiListener = null;
+        synchronized (st.logs) {
+            if (st.uiListener == listener) {
+                st.uiListener = null;
+            }
         }
     }
 
     public void clearLogs(int port) {
-        ports[port].logs.clear();
+        PortState st = ports[port];
+        synchronized (st.logs) {
+            st.logs.clear();
+        }
     }
 
     public synchronized int getUnread(int port) {

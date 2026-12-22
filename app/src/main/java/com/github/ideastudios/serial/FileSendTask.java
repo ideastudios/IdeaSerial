@@ -73,8 +73,8 @@ public final class FileSendTask {
         this.control = control;
         this.portIndex = portIndex;
         this.data = data;
-        this.chunk = chunk;
-        this.interval = interval;
+        this.chunk = Math.max(1, chunk);
+        this.interval = Math.max(0, interval);
     }
 
     /** 取消发送（同时中断分块间休眠，尽快生效） */
@@ -114,12 +114,20 @@ public final class FileSendTask {
         int done = 0;
         try {
             while (done < data.length && !cancelled) {
+                if (!control.isOpen()) {
+                    cancelled = true;
+                    break;
+                }
                 int end = Math.min(done + chunk, data.length);
-                control.send(Arrays.copyOfRange(data, done, end));
+                boolean ok = control.send(Arrays.copyOfRange(data, done, end));
+                if (!ok) {
+                    cancelled = true;
+                    break;
+                }
                 done = end;
                 sent = done;
                 notifyProgress(done, data.length);
-                if (interval > 0) {
+                if (interval > 0 && done < data.length && !cancelled) {
                     Thread.sleep(interval);
                 }
             }

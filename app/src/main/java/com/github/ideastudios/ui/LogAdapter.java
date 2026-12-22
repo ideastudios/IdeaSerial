@@ -15,8 +15,11 @@ import com.github.ideastudios.R;
 import com.github.ideastudios.bean.ComBean;
 import com.github.ideastudios.util.MyFunc;
 
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 串口日志列表适配器：TX/RX 方向着色、时间戳开关、Hex/Txt 渲染。
@@ -32,6 +35,9 @@ public class LogAdapter extends RecyclerView.Adapter<LogAdapter.ViewHolder> {
     }
 
     private final List<ComBean> items = new ArrayList<>();
+    private final SimpleDateFormat timeFormat =
+            new SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault());
+    private final Date reusableDate = new Date();
     private int displayMode = MODE_TXT;
     private boolean showTimestamp = true;
     private final OnEntryLongClickListener longClickListener;
@@ -78,12 +84,17 @@ public class LogAdapter extends RecyclerView.Adapter<LogAdapter.ViewHolder> {
         }
     }
 
+    private String formatTime(long timeMillis) {
+        reusableDate.setTime(timeMillis);
+        return timeFormat.format(reusableDate);
+    }
+
     /** 条目转为纯文本（导出/分享用） */
     public String entryToText(ComBean e) {
         StringBuilder sb = new StringBuilder();
         sb.append(e.direction == ComBean.DIR_TX ? "[TX] " : "[RX] ");
         if (showTimestamp) {
-            sb.append(e.getFormattedTime()).append(' ');
+            sb.append(formatTime(e.timeMillis)).append(' ');
         }
         sb.append(displayMode == MODE_HEX ? MyFunc.ByteArrToHex(e.bRec) : new String(e.bRec));
         return sb.toString();
@@ -122,7 +133,7 @@ public class LogAdapter extends RecyclerView.Adapter<LogAdapter.ViewHolder> {
     @NonNull
     private CharSequence buildSpan(ComBean e, android.content.Context context) {
         String prefix = e.direction == ComBean.DIR_TX ? "[TX] " : "[RX] ";
-        String time = showTimestamp ? e.getFormattedTime() + " " : "";
+        String time = showTimestamp ? formatTime(e.timeMillis) + " " : "";
         String content = displayMode == MODE_HEX ? MyFunc.ByteArrToHex(e.bRec) : new String(e.bRec);
         String plain = prefix + time + content;
 

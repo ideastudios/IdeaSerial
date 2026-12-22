@@ -1,6 +1,7 @@
 package com.github.ideastudios.ui;
 
 import android.app.Dialog;
+import android.content.DialogInterface;
 import android.os.Bundle;
 import android.text.InputType;
 import android.widget.EditText;
@@ -85,8 +86,15 @@ public class FileSendConfigDialogFragment extends DialogFragment {
                         startSend();
                     }
                 })
-                .setNegativeButton(getString(R.string.dialog_cancel), null)
+                .setNegativeButton(getString(R.string.dialog_cancel),
+                        (dialog, which) -> clearPendingData())
                 .create();
+    }
+
+    @Override
+    public void onCancel(@NonNull DialogInterface dialog) {
+        clearPendingData();
+        super.onCancel(dialog);
     }
 
     private void startSend() {

@@ -69,8 +69,29 @@ public class SettingsSerializationTest {
     @Test
     public void hexToByteArr_acceptsSpacesAndOddLength() {
         assertArrayEquals(new byte[]{(byte) 0xFF, 0x00, 0x11}, MyFunc.HexToByteArr("FF 00 11"));
+        assertArrayEquals(new byte[]{(byte) 0xFF, 0x00, 0x11}, MyFunc.HexToByteArr("FF\n00\t11"));
         assertArrayEquals(new byte[]{(byte) 0xFF, 0x00, 0x11}, MyFunc.HexToByteArr("FF0011"));
         assertArrayEquals(new byte[]{0x0F}, MyFunc.HexToByteArr("F"));
         assertEquals(0, MyFunc.HexToByteArr(null).length);
+    }
+
+    @Test
+    public void hexValidation_rejectsInvalidWithoutCrash() {
+        assertTrue(MyFunc.isValidHex("0A 1b FF\n\t"));
+        assertTrue(MyFunc.isValidHex(""));
+        assertFalse(MyFunc.isValidHex("0xFF"));
+        assertFalse(MyFunc.isValidHex("GG"));
+        assertFalse(MyFunc.isValidHex("你好"));
+        assertEquals(0, MyFunc.HexToByteArr("0xFF").length);
+        assertEquals(0, MyFunc.HexToByteArr("GG 11").length);
+    }
+
+    @Test
+    public void byteArrToHex_withOffset_slicesCorrectly() {
+        byte[] data = new byte[]{0x01, 0x02, 0x0A, (byte) 0xFF};
+        assertEquals("020A", MyFunc.ByteArrToHex(data, 1, 2));
+        assertEquals("0AFF", MyFunc.ByteArrToHex(data, 2, 10));
+        assertEquals("", MyFunc.ByteArrToHex(data, 4, 1));
+        assertEquals("", MyFunc.ByteArrToHex(data, -1, 2));
     }
 }

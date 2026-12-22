@@ -55,7 +55,10 @@ public class SerialPort {
                 su = Runtime.getRuntime().exec("/system/bin/su");
                 String cmd = "chmod 666 " + device.getAbsolutePath() + "\n"
                         + "exit\n";
-                su.getOutputStream().write(cmd.getBytes());
+                try (OutputStream suOut = su.getOutputStream()) {
+                    suOut.write(cmd.getBytes());
+                    suOut.flush();
+                }
                 if ((su.waitFor() != 0) || !device.canRead()
                         || !device.canWrite()) {
                     throw new SecurityException();

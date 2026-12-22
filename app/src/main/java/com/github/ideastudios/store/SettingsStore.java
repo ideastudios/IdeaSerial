@@ -37,9 +37,16 @@ public class SettingsStore {
             try {
                 AppSettings settings = gson.fromJson(json, AppSettings.class);
                 if (settings != null) {
-                    // 防御旧存档缺字段
+                    // 防御旧存档缺字段或数组元素为 null
+                    AppSettings defaults = new AppSettings();
                     if (settings.ports == null || settings.ports.length != 4) {
-                        settings.ports = new AppSettings().ports;
+                        settings.ports = defaults.ports;
+                    } else {
+                        for (int i = 0; i < settings.ports.length; i++) {
+                            if (settings.ports[i] == null) {
+                                settings.ports[i] = defaults.ports[i];
+                            }
+                        }
                     }
                     if (settings.commands == null) {
                         settings.commands = new ArrayList<>();

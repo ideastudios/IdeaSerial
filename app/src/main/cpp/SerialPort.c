@@ -254,8 +254,16 @@ JNIEXPORT void JNICALL Java_com_github_ideastudios_serialport_SerialPort_close
     jfieldID descriptorID = (*env)->GetFieldID(env, FileDescriptorClass, "descriptor", "I");
 
     jobject mFd = (*env)->GetObjectField(env, thiz, mFdID);
+    if (mFd == NULL) {
+        return;
+    }
     jint descriptor = (*env)->GetIntField(env, mFd, descriptorID);
+    if (descriptor < 0) {
+        return;
+    }
 
     LOGD("close(fd = %d)", descriptor);
+    /* 先置为 -1，避免重复关闭或 GC 回收 FileInputStream/FileOutputStream 时二次 close */
+    (*env)->SetIntField(env, mFd, descriptorID, -1);
     close(descriptor);
 }

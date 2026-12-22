@@ -8,6 +8,7 @@
     <string name="send">发送</string>
     <string name="auto_send">自动</string>
     <string name="send_hint">发送内容</string>
+    <string name="invalid_hex">无效的 Hex 格式（仅支持 0-9、A-F 及空格）</string>
     <string name="port_not_open">串口未打开</string>
     <string name="need_close_first">请先关闭串口再修改配置</string>
     <string name="open_ok">串口已打开</string>
