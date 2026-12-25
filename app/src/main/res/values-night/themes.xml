@@ -18,5 +18,9 @@
         <item name="android:windowLightNavigationBar">false</item>
         <!-- 横屏时窗口延伸到摄像头挖孔区（默认模式会被系统信箱化留黑边），内容避让由 insets 负责 -->
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <!-- 轻量弹出菜单动画：关闭逐帧裁剪与多层离屏缓冲过渡，交由 SurfaceFlinger 合成，消除工控板弹窗掉帧 -->
+        <item name="actionOverflowMenuStyle">@style/Widget.MySerial.PopupMenu.Overflow</item>
+        <item name="popupMenuStyle">@style/Widget.MySerial.PopupMenu</item>
+        <item name="listPopupWindowStyle">@style/Widget.MySerial.ListPopupWindow</item>
     </style>
 </resources>

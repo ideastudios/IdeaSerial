@@ -27,6 +27,8 @@ public final class UpdateChecker {
     private static final String FEED_URL =
             "https://raw.githubusercontent.com/ideastudios/IdeaSerial/feed/latest.json";
 
+    private static final Gson GSON = new Gson();
+
     /** latest.json 原始结构 */
     private static class Feed {
         @Nullable String version;
@@ -95,11 +97,14 @@ public final class UpdateChecker {
             conn.setConnectTimeout(10_000);
             conn.setReadTimeout(10_000);
             conn.setRequestMethod("GET");
-            if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
-                throw new IOException("HTTP " + conn.getResponseCode());
+            int status = conn.getResponseCode();
+            if (status != HttpURLConnection.HTTP_OK) {
+                throw new IOException("HTTP " + status);
             }
-            String body = readAll(conn.getInputStream());
-            return new Gson().fromJson(body, Feed.class);
+            try (InputStream in = conn.getInputStream()) {
+                String body = readAll(in);
+                return GSON.fromJson(body, Feed.class);
+            }
         } finally {
             conn.disconnect();
         }
@@ -116,7 +121,6 @@ public final class UpdateChecker {
         while ((n = in.read(buffer)) > 0) {
             bos.write(buffer, 0, n);
         }
-        in.close();
         return new String(bos.toByteArray(), StandardCharsets.UTF_8);
     }
 
@@ -137,14 +141,14 @@ public final class UpdateChecker {
         return compareVersions(feedVersion, current) > 0;
     }
 
-    /** 逐段数值比较：v0.10.0 > v0.9.9；解析失败的段按 0 处理 */
-    static int compareVersions(@NonNull String a, @NonNull String b) {
+    /** 逐段数值比较：v0.10.0 > v0.9.9；兼容带后缀如 v0.2.4-rc1 */
+    public static int compareVersions(@NonNull String a, @NonNull String b) {
         String[] as = stripV(a).split("\\.");
         String[] bs = stripV(b).split("\\.");
         int len = Math.max(as.length, bs.length);
         for (int i = 0; i < len; i++) {
-            int va = i < as.length ? parseIntSafe(as[i]) : 0;
-            int vb = i < bs.length ? parseIntSafe(bs[i]) : 0;
+            int va = i < as.length ? parseLeadingInt(as[i]) : 0;
+            int vb = i < bs.length ? parseLeadingInt(bs[i]) : 0;
             if (va != vb) {
                 return va > vb ? 1 : -1;
             }
@@ -157,9 +161,17 @@ public final class UpdateChecker {
         return s.startsWith("v") || s.startsWith("V") ? s.substring(1) : s;
     }
 
-    private static int parseIntSafe(@NonNull String part) {
+    private static int parseLeadingInt(@NonNull String part) {
+        String trimmed = part.trim();
+        int end = 0;
+        while (end < trimmed.length() && Character.isDigit(trimmed.charAt(end))) {
+            end++;
+        }
+        if (end == 0) {
+            return 0;
+        }
         try {
-            return Integer.parseInt(part.trim());
+            return Integer.parseInt(trimmed.substring(0, end));
         } catch (NumberFormatException e) {
             return 0;
         }

@@ -37,12 +37,14 @@ public class NativeSerialConnection implements SerialConnection {
     public int read(byte[] buffer) throws IOException {
         InputStream in = inputStream;
         if (in == null) {
-            throw new IOException("串口未打开");
+            throw new SerialPortException(
+                    SerialPortException.Reason.PORT_NOT_OPEN, "Serial port is not open");
         }
         int size = in.read(buffer);
         if (size < 0) {
             // EOF：设备被系统或其他进程关闭
-            throw new IOException("串口流已结束");
+            throw new SerialPortException(
+                    SerialPortException.Reason.STREAM_ENDED, "Serial stream ended");
         }
         return size;
     }
@@ -51,7 +53,8 @@ public class NativeSerialConnection implements SerialConnection {
     public void write(byte[] data) throws IOException {
         OutputStream out = outputStream;
         if (out == null) {
-            throw new IOException("串口未打开");
+            throw new SerialPortException(
+                    SerialPortException.Reason.PORT_NOT_OPEN, "Serial port is not open");
         }
         out.write(data);
         out.flush();

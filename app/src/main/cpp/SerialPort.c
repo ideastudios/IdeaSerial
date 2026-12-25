@@ -186,10 +186,13 @@ JNIEXPORT jobject JNICALL Java_com_github_ideastudios_serialport_SerialPort_open
 
     /* Opening device */
     {
-        jboolean iscopy;
-        const char *path_utf = (*env)->GetStringUTFChars(env, path, &iscopy);
-        LOGD("Opening serial port %s with flags 0x%x", path_utf, O_RDWR | flags);
-        fd = open(path_utf, O_RDWR | flags);
+        const char *path_utf = (*env)->GetStringUTFChars(env, path, NULL);
+        if (path_utf == NULL) {
+            LOGE("Failed to get UTF chars for device path");
+            return NULL;
+        }
+        LOGD("Opening serial port %s with flags 0x%x", path_utf, O_RDWR | O_NOCTTY | flags);
+        fd = open(path_utf, O_RDWR | O_NOCTTY | flags);
         LOGD("open() fd = %d", fd);
         (*env)->ReleaseStringUTFChars(env, path, path_utf);
         if (fd == -1)
@@ -211,6 +214,7 @@ JNIEXPORT jobject JNICALL Java_com_github_ideastudios_serialport_SerialPort_open
         }
 
         cfmakeraw(&cfg);
+        cfg.c_cflag |= (CLOCAL | CREAD);
         cfsetispeed(&cfg, speed);
         cfsetospeed(&cfg, speed);
 
@@ -219,6 +223,11 @@ JNIEXPORT jobject JNICALL Java_com_github_ideastudios_serialport_SerialPort_open
         setParity(&cfg, parity);
         setFlowControl(&cfg, flowcontrol);
 
+        /* 确保阻塞读语义稳定：至少收到 1 字节才返回，无字节间超时 */
+        cfg.c_cc[VMIN] = 1;
+        cfg.c_cc[VTIME] = 0;
+
+        tcflush(fd, TCIOFLUSH);
         if (tcsetattr(fd, TCSANOW, &cfg))
         {
             LOGE("tcsetattr() failed");
@@ -230,9 +239,21 @@ JNIEXPORT jobject JNICALL Java_com_github_ideastudios_serialport_SerialPort_open
     /* Create a corresponding file descriptor */
     {
         jclass cFileDescriptor = (*env)->FindClass(env, "java/io/FileDescriptor");
+        if (cFileDescriptor == NULL) {
+            close(fd);
+            return NULL;
+        }
         jmethodID iFileDescriptor = (*env)->GetMethodID(env, cFileDescriptor, "<init>", "()V");
         jfieldID descriptorID = (*env)->GetFieldID(env, cFileDescriptor, "descriptor", "I");
+        if (iFileDescriptor == NULL || descriptorID == NULL) {
+            close(fd);
+            return NULL;
+        }
         mFileDescriptor = (*env)->NewObject(env, cFileDescriptor, iFileDescriptor);
+        if (mFileDescriptor == NULL) {
+            close(fd);
+            return NULL;
+        }
         (*env)->SetIntField(env, mFileDescriptor, descriptorID, (jint)fd);
     }
 

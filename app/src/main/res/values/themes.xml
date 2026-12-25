@@ -18,5 +18,27 @@
         <item name="android:windowLightNavigationBar">true</item>
         <!-- 横屏时窗口延伸到摄像头挖孔区（默认模式会被系统信箱化留黑边），内容避让由 insets 负责 -->
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <!-- 轻量弹出菜单动画：关闭逐帧裁剪与多层离屏缓冲过渡，交由 SurfaceFlinger 合成，消除工控板弹窗掉帧 -->
+        <item name="actionOverflowMenuStyle">@style/Widget.MySerial.PopupMenu.Overflow</item>
+        <item name="popupMenuStyle">@style/Widget.MySerial.PopupMenu</item>
+        <item name="listPopupWindowStyle">@style/Widget.MySerial.ListPopupWindow</item>
+    </style>
+
+    <style name="Widget.MySerial.PopupMenu.Overflow" parent="Widget.Material3.PopupMenu.Overflow">
+        <item name="android:popupEnterTransition">@null</item>
+        <item name="android:popupExitTransition">@null</item>
+        <item name="android:popupAnimationStyle">@null</item>
+    </style>
+
+    <style name="Widget.MySerial.PopupMenu" parent="Widget.Material3.PopupMenu">
+        <item name="android:popupEnterTransition">@null</item>
+        <item name="android:popupExitTransition">@null</item>
+        <item name="android:popupAnimationStyle">@null</item>
+    </style>
+
+    <style name="Widget.MySerial.ListPopupWindow" parent="Widget.Material3.PopupMenu.ListPopupWindow">
+        <item name="android:popupEnterTransition">@null</item>
+        <item name="android:popupExitTransition">@null</item>
+        <item name="android:popupAnimationStyle">@null</item>
     </style>
 </resources>

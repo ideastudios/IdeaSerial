@@ -3,6 +3,7 @@ package com.github.ideastudios.serial;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
@@ -11,6 +12,7 @@ import androidx.annotation.Nullable;
 import com.github.ideastudios.R;
 import com.github.ideastudios.bean.ComBean;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 /**
@@ -20,6 +22,8 @@ import java.util.Arrays;
  * 完成时：TX 摘要写入会话层日志（由当前页面渲染）+ Toast 提示，均不依赖 UI 存活。
  */
 public final class FileSendTask {
+
+    private static final String TAG = "FileSendTask";
 
     /** UI 进度回调（主线程） */
     public interface Listener {
@@ -136,7 +140,7 @@ public final class FileSendTask {
         } catch (Throwable e) {
             // 意外异常（驱动/连接异常状态）：必须标记结束并清空 current，
             // 否则任务永久卡死，后续所有文件发送都会被"任务进行中"挡住
-            e.printStackTrace();
+            Log.e(TAG, "Unexpected error during file send", e);
             cancelled = true;
         }
         finished = true;
@@ -165,16 +169,16 @@ public final class FileSendTask {
         byte[] summary;
         if (done > headLen) {
             byte[] head = Arrays.copyOfRange(data, 0, headLen);
-            byte[] tail = appContext.getString(
-                    R.string.summary_tail, done - headLen).getBytes();
+            byte[] tail = appContext.getString(R.string.summary_tail, done - headLen)
+                    .getBytes(StandardCharsets.UTF_8);
             summary = new byte[head.length + tail.length];
             System.arraycopy(head, 0, summary, 0, head.length);
             System.arraycopy(tail, 0, summary, head.length, tail.length);
         } else {
             summary = Arrays.copyOfRange(data, 0, headLen);
         }
-        SerialSession.get(appContext).log(portIndex, new ComBean(
-                control.getConfig().devicePath, summary, summary.length,
+        SerialSession.get(appContext).log(portIndex, ComBean.fromOwnedBytes(
+                control.getConfig().devicePath, summary,
                 ComBean.DIR_TX, System.currentTimeMillis()));
     }
 

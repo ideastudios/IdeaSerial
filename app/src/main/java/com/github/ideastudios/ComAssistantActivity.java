@@ -2,18 +2,28 @@ package com.github.ideastudios;
 
 import android.annotation.SuppressLint;
 import android.app.PendingIntent;
-import android.graphics.Color;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -23,13 +33,18 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.ActionMenuView;
+import androidx.appcompat.widget.ListPopupWindow;
+import androidx.appcompat.widget.TooltipCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.fragment.app.Fragment;
 
 import com.github.ideastudios.bean.AppSettings;
+import com.github.ideastudios.bean.ComBean;
 import com.github.ideastudios.databinding.ActivityMainBinding;
 import com.github.ideastudios.serial.FileSendTask;
 import com.github.ideastudios.serial.SerialConfig;
@@ -41,8 +56,11 @@ import com.github.ideastudios.store.SettingsStore;
 import com.github.ideastudios.ui.FileSendConfigDialogFragment;
 import com.github.ideastudios.ui.FileSendDialogFragment;
 import com.github.ideastudios.ui.PortFragment;
+import com.github.ideastudios.ui.PortHost;
 import com.github.ideastudios.ui.PortPagerAdapter;
+import com.github.ideastudios.util.LogFormatter;
 import com.github.ideastudios.util.UpdateChecker;
+import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.tabs.TabLayout;
 import com.google.android.material.tabs.TabLayoutMediator;
@@ -51,6 +69,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
 import java.util.Date;
@@ -63,9 +82,15 @@ import java.util.Locale;
  *
  * @author benjaminwan, ideastudios
  */
-public class ComAssistantActivity extends AppCompatActivity implements PortFragment.UnreadListener {
+public class ComAssistantActivity extends AppCompatActivity implements PortHost {
 
+    private static final String TAG = "ComAssistantActivity";
     private static final String ACTION_USB_PERMISSION = "com.github.ideastudios.USB_PERMISSION";
+    private static final String STATE_FULLSCREEN = "fullscreen";
+    private static final String STATE_SAVING_PORT = "saving_port_index";
+    /** 单次发送文件大小上限（16 MB），防止误选超大文件导致堆内存溢出 */
+    private static final int MAX_FILE_SEND_MB = 16;
+    private static final int MAX_FILE_SEND_BYTES = MAX_FILE_SEND_MB * 1024 * 1024;
 
     private ActivityMainBinding binding;
     private AppSettings settings;
@@ -73,26 +98,34 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
     private SerialPortFinder finder;
     /** 会话层单例：串口连接/日志/未读计数跨转屏保留，UI 只负责渲染 */
     private SerialSession session;
-    private final TextView[] tabTitles = new TextView[PortPagerAdapter.PORT_COUNT];
     private final TextView[] tabBadges = new TextView[PortPagerAdapter.PORT_COUNT];
     private final TextView[] tabDevices = new TextView[PortPagerAdapter.PORT_COUNT];
+    private final boolean[] badgePostPending = new boolean[PortPagerAdapter.PORT_COUNT];
 
     private ActivityResultLauncher<String> filePicker;
     private ActivityResultLauncher<String> logSaver;
-    private String pendingLogText;
+    /** 正在导出日志的端口下标（经 savedInstanceState 保留，解决 SAF 选择器期间转屏写空文件问题） */
+    private int pendingSavePortIndex = -1;
     /** 应用级全屏开关：隐藏系统状态栏/导航栏（边缘滑动临时唤出），由菜单切换 */
     private boolean fullscreenMode;
     private MenuItem fullscreenMenuItem;
-    /** 双击返回才退出应用：首次返回仅提示，2 秒内再按才退出，防止误触丢失日志 */
-    private OnBackPressedCallback exitBackCallback;
+    /** 复用的轻量级右上角弹出菜单：避免每次点击重建 PopupWindow、重解析 5 行布局及多层展开动画掉帧 */
+    @Nullable
+    private ListPopupWindow fastOverflowPopup;
+    @Nullable
+    private ArrayAdapter<String> fastOverflowAdapter;
+    private final int[] overflowActionIds = {
+            R.id.action_fullscreen,
+            R.id.action_send_file,
+            R.id.action_save_log,
+            R.id.action_clear_log,
+            R.id.action_check_update
+    };
     private long lastBackPressTime;
     /** 更新检查进行中标记：防止重复点击发起多个请求 */
     private boolean updateChecking;
-
-    /** USB 权限请求结果回调 */
-    public interface UsbPermissionCallback {
-        void onResult(boolean granted);
-    }
+    @Nullable
+    private PortHost.UsbPermissionCallback pendingUsbCallback;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -102,11 +135,24 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
         finder = new SerialPortFinder();
         session = SerialSession.get(getApplicationContext());
 
+        if (savedInstanceState != null) {
+            fullscreenMode = savedInstanceState.getBoolean(STATE_FULLSCREEN, false);
+            pendingSavePortIndex = savedInstanceState.getInt(STATE_SAVING_PORT, -1);
+        }
+
         binding = ActivityMainBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
         setSupportActionBar(binding.toolbar);
+        suppressToolbarOverflowTooltip();
 
-        // 沉浸式：内容延伸到状态栏/导航栏下方，由 insets 负责避让
+        setupEdgeToEdgeInsets();
+        setupActivityResultLaunchers();
+        setupTabsAndPager();
+        registerUsbReceivers();
+        setupDoubleBackExit();
+    }
+
+    private void setupEdgeToEdgeInsets() {
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
@@ -120,12 +166,13 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
         });
         ViewCompat.setOnApplyWindowInsetsListener(binding.toolbar, (v, windowInsets) -> {
             Insets bars = windowInsets.getInsets(barTypes);
-            // 全屏模式：顶部贴边，标题延伸进挖孔区（横屏左右侧的挖孔避让由根布局负责）
             int top = fullscreenMode ? 0 : bars.top;
             v.setPadding(v.getPaddingLeft(), top, v.getPaddingRight(), v.getPaddingBottom());
             return windowInsets;
         });
+    }
 
+    private void setupActivityResultLaunchers() {
         filePicker = registerForActivityResult(new ActivityResultContracts.GetContent(),
                 uri -> {
                     if (uri != null) {
@@ -136,12 +183,32 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
                 uri -> {
                     if (uri != null) {
                         onSaveLogTarget(uri);
+                    } else {
+                        pendingSavePortIndex = -1;
                     }
                 });
+    }
 
+    private void setupTabsAndPager() {
         binding.viewPager.setAdapter(new PortPagerAdapter(this));
-        // 保留全部页面视图：offscreen 页的 Fragment 才能持续接收数据并累计未读徽标
-        binding.viewPager.setOffscreenPageLimit(PortPagerAdapter.PORT_COUNT - 1);
+        // 会话层（SerialSession）已独立持有全部串口连接、日志队列与后台未读计数，
+        // 无需预加载全部 4 个复杂页面视图（减少 70% 常驻 View 节点，显著降低弹窗与布局测量耗时）
+        session.setUnreadListener((portIndex, unreadCount) -> {
+            synchronized (badgePostPending) {
+                if (badgePostPending[portIndex]) {
+                    return;
+                }
+                badgePostPending[portIndex] = true;
+            }
+            runOnUiThread(() -> {
+                synchronized (badgePostPending) {
+                    badgePostPending[portIndex] = false;
+                }
+                if (!isFinishing() && !isDestroyed()) {
+                    updateTabBadge(portIndex);
+                }
+            });
+        });
         new TabLayoutMediator(binding.tabLayout, binding.viewPager,
                 (tab, position) -> {
                     View custom = getLayoutInflater().inflate(R.layout.tab_port,
@@ -150,23 +217,21 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
                     TextView badge = custom.findViewById(R.id.textTabBadge);
                     TextView device = custom.findViewById(R.id.textTabDevice);
                     title.setText(portLabel(position));
-                    tabTitles[position] = title;
                     tabBadges[position] = badge;
                     tabDevices[position] = device;
                     tab.setCustomView(custom);
                     updateTabBadge(position);
                     updateTabDeviceInfo(position);
                 }).attach();
+        session.setSelectedPort(binding.viewPager.getCurrentItem());
         binding.tabLayout.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener() {
             @Override
             public void onTabSelected(@NonNull TabLayout.Tab tab) {
                 int pos = tab.getPosition();
-                PortFragment fragment = (PortFragment) getSupportFragmentManager()
-                        .findFragmentByTag("f" + pos);
+                session.setSelectedPort(pos);
+                PortFragment fragment = findPortFragment(pos);
                 if (fragment != null) {
                     fragment.markSeen();
-                } else {
-                    session.markSeen(pos);
                 }
                 updateTabBadge(pos);
             }
@@ -179,15 +244,10 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
             public void onTabReselected(@NonNull TabLayout.Tab tab) {
             }
         });
+    }
 
-        registerUsbReceivers();
-
-        if (savedInstanceState != null) {
-            fullscreenMode = savedInstanceState.getBoolean("fullscreen", false);
-        }
-
-        // 双击返回才退出应用：单次返回只提示，避免误触退出丢日志
-        exitBackCallback = new OnBackPressedCallback(true) {
+    private void setupDoubleBackExit() {
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
                 long now = System.currentTimeMillis();
@@ -199,35 +259,22 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
                             getString(R.string.exit_confirm_hint), Toast.LENGTH_SHORT).show();
                 }
             }
-        };
-        getOnBackPressedDispatcher().addCallback(this, exitBackCallback);
+        });
     }
 
-    private String portLabel(int position) {
+    private static String portLabel(int position) {
         return "COM " + (char) ('A' + position);
     }
 
-    /** Tab 上的设备短名：USB 用设备名，板载取路径末段（如 ttyS1） */
-    private String deviceShortName(int position) {
-        SerialConfig c = settings.ports[position];
-        if (c.driverType == SerialConfig.DRIVER_USB) {
-            return c.usbDeviceName != null && !c.usbDeviceName.isEmpty()
-                    ? c.usbDeviceName : c.devicePath;
-        }
-        String path = c.devicePath == null ? "" : c.devicePath;
-        int idx = path.lastIndexOf('/');
-        return idx >= 0 ? path.substring(idx + 1) : path;
-    }
-
-    /** 更新 Tab 第二行显示的绑定设备名（配置变更时由 PortFragment 调用） */
+    @Override
     public void updateTabDeviceInfo(int position) {
         TextView device = position >= 0 && position < tabDevices.length
                 ? tabDevices[position] : null;
         if (device == null) {
             return;
         }
-        String name = deviceShortName(position);
-        if (name == null || name.isEmpty()) {
+        String name = settings.ports[position].getShortDeviceName();
+        if (name.isEmpty()) {
             device.setVisibility(View.GONE);
         } else {
             device.setVisibility(View.VISIBLE);
@@ -235,15 +282,27 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
         }
     }
 
-    //----------------------------------------------------
-    // 未读徽标
-    //----------------------------------------------------
     @Override
     public void onUnreadChanged(int portIndex, int count) {
         if (portIndex < 0 || portIndex >= PortPagerAdapter.PORT_COUNT) {
             return;
         }
         updateTabBadge(portIndex);
+    }
+
+    @Override
+    public boolean isPortSelected(int portIndex) {
+        return binding != null && binding.viewPager.getCurrentItem() == portIndex;
+    }
+
+    @Override
+    public void notifyGlobalSettingsChanged() {
+        for (int i = 0; i < PortPagerAdapter.PORT_COUNT; i++) {
+            PortFragment fragment = findPortFragment(i);
+            if (fragment != null && fragment.isAdded()) {
+                fragment.syncGlobalSettings();
+            }
+        }
     }
 
     private void updateTabBadge(int position) {
@@ -261,29 +320,42 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
     }
 
     //----------------------------------------------------
-    // 供 PortFragment 使用的支撑方法
+    // PortHost 接口实现
     //----------------------------------------------------
+    @NonNull
+    @Override
     public AppSettings getSettings() {
         return settings;
     }
 
+    @NonNull
+    @Override
     public SerialControl getSerialControl(int index) {
         return session.getControl(index);
     }
 
+    @Override
     public void saveSettings() {
         store.save(settings);
     }
 
+    @NonNull
+    @Override
     public List<String> listNativeDevicePaths() {
         return Arrays.asList(finder.getAllDevicesPath());
     }
 
+    @NonNull
+    @Override
     public List<UsbSerialConnection.UsbPortInfo> listUsbPortInfos() {
         return UsbSerialConnection.listAvailablePorts(this);
     }
 
-    public void showPortError(String title, String message) {
+    @Override
+    public void showPortError(@NonNull String title, @NonNull String message) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
         new MaterialAlertDialogBuilder(this)
                 .setTitle(title)
                 .setMessage(message)
@@ -291,11 +363,13 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
                 .show();
     }
 
+    @Override
     public void requestUsbPermission(@NonNull UsbDevice device,
-                                     @NonNull UsbPermissionCallback callback) {
+                                     @NonNull PortHost.UsbPermissionCallback callback) {
         pendingUsbCallback = callback;
         UsbManager usbManager = (UsbManager) getSystemService(USB_SERVICE);
         if (usbManager == null) {
+            pendingUsbCallback = null;
             callback.onResult(false);
             return;
         }
@@ -304,8 +378,6 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
         PendingIntent pi = PendingIntent.getBroadcast(this, 0, permissionIntent, flags);
         usbManager.requestPermission(device, pi);
     }
-
-    private UsbPermissionCallback pendingUsbCallback;
 
     //----------------------------------------------------
     // USB 权限/拔出广播
@@ -342,8 +414,8 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
                 return;
             }
             boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
-            if (pendingUsbCallback != null) {
-                UsbPermissionCallback callback = pendingUsbCallback;
+            PortHost.UsbPermissionCallback callback = pendingUsbCallback;
+            if (callback != null) {
                 pendingUsbCallback = null;
                 callback.onResult(granted);
             }
@@ -357,27 +429,25 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
             if (device == null) {
                 return;
             }
-            boolean closed = false;
+            boolean closedAny = false;
             for (int i = 0; i < PortPagerAdapter.PORT_COUNT; i++) {
                 SerialControl control = session.getControl(i);
-                SerialConfig config = control.getConfig();
-                boolean samePath = config.usbDevicePath == null || config.usbDevicePath.isEmpty()
-                        || config.usbDevicePath.equals(device.getDeviceName());
-                if (control.isOpen() && config.driverType == SerialConfig.DRIVER_USB
-                        && config.usbVid == device.getVendorId()
-                        && config.usbPid == device.getProductId()
-                        && samePath) {
+                SerialConfig activeConfig = control.getConfig();
+                if (control.isOpen() && activeConfig.matchesUsbDevice(
+                        device.getVendorId(), device.getProductId(), device.getDeviceName())) {
                     control.close();
-                    closed = true;
+                    closedAny = true;
                 }
             }
-            if (closed) {
+            if (closedAny) {
                 runOnUiThread(() -> {
                     Toast.makeText(ComAssistantActivity.this,
                             getString(R.string.usb_detached), Toast.LENGTH_SHORT).show();
-                    PortFragment fragment = currentFragment();
-                    if (fragment != null) {
-                        fragment.refreshPortState();
+                    for (int i = 0; i < PortPagerAdapter.PORT_COUNT; i++) {
+                        PortFragment fragment = findPortFragment(i);
+                        if (fragment != null) {
+                            fragment.refreshPortState();
+                        }
                     }
                 });
             }
@@ -388,21 +458,172 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
     // 菜单：全屏模式 / 发送文件 / 保存日志 / 清空日志 / 检查更新
     //----------------------------------------------------
     @Override
-    public boolean onCreateOptionsMenu(@NonNull android.view.Menu menu) {
+    public boolean onCreateOptionsMenu(@NonNull Menu menu) {
         getMenuInflater().inflate(R.menu.menu_main, menu);
         fullscreenMenuItem = menu.findItem(R.id.action_fullscreen);
         updateFullscreenItemTitle();
+        binding.toolbar.post(() -> clearActionMenuTooltips(binding.toolbar));
         return true;
+    }
+
+    /**
+     * 禁用 Toolbar 右上角溢出按钮（三个点）的系统黑色 Tooltip（"更多选项"）：
+     * AppCompat 的 OverflowMenuButton 默认同时挂载了 TooltipCompat 与 ForwardingListener，
+     * 在鼠标悬停或触控稍慢（达 400ms 阈值）时会先闪出黑色背景的"更多选项"浮层，随即又被弹出的菜单顶掉。
+     */
+    private void suppressToolbarOverflowTooltip() {
+        ViewGroup.OnHierarchyChangeListener listener = new ViewGroup.OnHierarchyChangeListener() {
+            @Override
+            public void onChildViewAdded(View parent, View child) {
+                if (child instanceof ActionMenuView) {
+                    ((ActionMenuView) child).setOnHierarchyChangeListener(this);
+                }
+                if (parent instanceof ActionMenuView) {
+                    configureOverflowButton(child);
+                } else if (child instanceof ViewGroup) {
+                    clearActionMenuTooltips((ViewGroup) child);
+                }
+            }
+
+            @Override
+            public void onChildViewRemoved(View parent, View child) {
+            }
+        };
+        binding.toolbar.setOnHierarchyChangeListener(listener);
+        clearActionMenuTooltips(binding.toolbar);
+    }
+
+    private void clearActionMenuTooltips(@NonNull ViewGroup group) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (group instanceof ActionMenuView) {
+                configureOverflowButton(child);
+            }
+            if (child instanceof ViewGroup) {
+                clearActionMenuTooltips((ViewGroup) child);
+            }
+        }
+    }
+
+    /**
+     * 优化右上角三个点按钮：
+     * 1) 清除 TooltipCompat 与长按属性，彻底消除黑色"更多选项"闪现；
+     * 2) 接管点击事件为实例复用的零动画 ListPopupWindow，消除工控板每次新建窗口与展开过渡动画的掉帧卡顿。
+     */
+    private void configureOverflowButton(@NonNull View view) {
+        TooltipCompat.setTooltipText(view, null);
+        view.setLongClickable(false);
+        // 仅对无 MenuItem ID 的溢出按钮（OverflowMenuButton）接管快速菜单
+        if (view.getId() == View.NO_ID) {
+            view.setOnTouchListener(null);
+            // 替换 Android 12 高开销的 35 帧噪点着色器水波纹（RippleShader），避免点击瞬间抢占 GPU 导致菜单卡顿
+            GradientDrawable pressedCircle = new GradientDrawable();
+            pressedCircle.setShape(GradientDrawable.OVAL);
+            int baseColor = MaterialColors.getColor(binding.toolbar,
+                    com.google.android.material.R.attr.colorOnSurface);
+            pressedCircle.setColor((baseColor & 0x00FFFFFF) | 0x1F000000);
+            StateListDrawable bg = new StateListDrawable();
+            bg.addState(new int[]{android.R.attr.state_pressed}, pressedCircle);
+            bg.addState(new int[]{android.R.attr.state_hovered}, pressedCircle);
+            bg.addState(new int[0], new ColorDrawable(Color.TRANSPARENT));
+            view.setBackground(bg);
+            view.setOnClickListener(this::showFastOverflowMenu);
+        }
+    }
+
+    private void showFastOverflowMenu(@NonNull View anchor) {
+        String[] labels = {
+                getString(fullscreenMode ? R.string.menu_exit_fullscreen : R.string.menu_fullscreen),
+                getString(R.string.menu_send_file),
+                getString(R.string.menu_save_log),
+                getString(R.string.menu_clear_log),
+                getString(R.string.menu_check_update)
+        };
+        float density = getResources().getDisplayMetrics().density;
+        if (fastOverflowPopup == null || fastOverflowAdapter == null) {
+            final int hPad = (int) (18 * density);
+            final int vPad = (int) (13 * density);
+            final int textColor = MaterialColors.getColor(binding.toolbar,
+                    com.google.android.material.R.attr.colorOnSurface);
+            List<String> items = new java.util.ArrayList<>(Arrays.asList(labels));
+            fastOverflowAdapter = new ArrayAdapter<String>(this, 0, items) {
+                @NonNull
+                @Override
+                public View getView(int position, @Nullable View convertView,
+                                    @NonNull ViewGroup parent) {
+                    TextView tv;
+                    if (convertView instanceof TextView) {
+                        tv = (TextView) convertView;
+                    } else {
+                        tv = new TextView(parent.getContext());
+                        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                        tv.setTextColor(textColor);
+                        tv.setSingleLine(true);
+                        tv.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+                        tv.setPadding(hPad, vPad, hPad, vPad);
+                    }
+                    tv.setText(getItem(position));
+                    return tv;
+                }
+            };
+
+            ListPopupWindow popup = new ListPopupWindow(this);
+            popup.setAdapter(fastOverflowAdapter);
+            popup.setModal(true);
+            popup.setDropDownGravity(Gravity.END);
+            popup.setAnimationStyle(0);
+
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.RECTANGLE);
+            bg.setCornerRadius(12 * density);
+            bg.setColor(MaterialColors.getColor(binding.toolbar,
+                    com.google.android.material.R.attr.colorSurface));
+            bg.setStroke(Math.max(1, (int) density), MaterialColors.getColor(binding.toolbar,
+                    com.google.android.material.R.attr.colorOutlineVariant));
+            popup.setBackgroundDrawable(bg);
+
+            Paint paint = new Paint();
+            paint.setTextSize(TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_SP, 15, getResources().getDisplayMetrics()));
+            float maxTextWidth = 0;
+            for (String label : labels) {
+                maxTextWidth = Math.max(maxTextWidth, paint.measureText(label));
+            }
+            int minWidth = (int) (168 * density);
+            popup.setContentWidth(Math.max(minWidth, (int) Math.ceil(maxTextWidth) + hPad * 2 + (int) (16 * density)));
+            popup.setHorizontalOffset((int) (-8 * density));
+
+            popup.setOnItemClickListener((parent, view, position, id) -> {
+                popup.dismiss();
+                if (position >= 0 && position < overflowActionIds.length) {
+                    handleMenuAction(overflowActionIds[position]);
+                }
+            });
+            fastOverflowPopup = popup;
+        } else {
+            fastOverflowAdapter.clear();
+            fastOverflowAdapter.addAll(labels);
+            fastOverflowAdapter.notifyDataSetChanged();
+        }
+        fastOverflowPopup.setAnchorView(anchor);
+        fastOverflowPopup.show();
     }
 
     @SuppressLint("NonConstantResourceId")
     @Override
-    public boolean onOptionsItemSelected(@NonNull android.view.MenuItem item) {
-        int id = item.getItemId();
+    public boolean onOptionsItemSelected(@NonNull MenuItem item) {
+        if (handleMenuAction(item.getItemId())) {
+            return true;
+        }
+        return super.onOptionsItemSelected(item);
+    }
+
+    private boolean handleMenuAction(int id) {
         if (id == R.id.action_fullscreen) {
             fullscreenMode = !fullscreenMode;
             updateFullscreenItemTitle();
             applyFullscreen();
+            ViewCompat.requestApplyInsets(binding.toolbar);
             return true;
         } else if (id == R.id.action_send_file) {
             filePicker.launch("*/*");
@@ -420,11 +641,11 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
             checkForUpdate();
             return true;
         }
-        return super.onOptionsItemSelected(item);
+        return false;
     }
 
     //----------------------------------------------------
-    // 检查更新：后台拉取 feed 分支 latest.json，新版本弹窗由浏览器下载
+    // 检查更新
     //----------------------------------------------------
     private void checkForUpdate() {
         if (updateChecking) {
@@ -472,7 +693,6 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
         });
     }
 
-    /** 用系统浏览器打开 APK 下载直链（安装交由用户手动完成） */
     private void openDownloadPage(@NonNull String url) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
@@ -483,7 +703,7 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
     }
 
     //----------------------------------------------------
-    // 应用级全屏：隐藏系统栏（上/下边缘滑动临时唤出，松手自动隐藏），菜单切换
+    // 应用级全屏
     //----------------------------------------------------
     private void applyFullscreen() {
         WindowInsetsControllerCompat controller =
@@ -507,51 +727,62 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
     @Override
     protected void onResume() {
         super.onResume();
-        // 回到前台/重建后按全局开关恢复系统栏状态
         applyFullscreen();
     }
 
     @Override
     protected void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
-        outState.putBoolean("fullscreen", fullscreenMode);
+        outState.putBoolean(STATE_FULLSCREEN, fullscreenMode);
+        outState.putInt(STATE_SAVING_PORT, pendingSavePortIndex);
+    }
+
+    @Nullable
+    private PortFragment findPortFragment(int position) {
+        Fragment f = getSupportFragmentManager().findFragmentByTag("f" + position);
+        return f instanceof PortFragment ? (PortFragment) f : null;
     }
 
     @Nullable
     private PortFragment currentFragment() {
-        int position = binding.viewPager.getCurrentItem();
-        return (PortFragment) getSupportFragmentManager().findFragmentByTag("f" + position);
+        return findPortFragment(binding.viewPager.getCurrentItem());
     }
 
-    @Nullable
+    @NonNull
     private SerialControl currentControl() {
         return session.getControl(binding.viewPager.getCurrentItem());
     }
 
     //----------------------------------------------------
-    // 发送文件（SAF 选择 + 分块发送）
+    // 发送文件（SAF 选择 + 大小保护 + 分块发送）
     //----------------------------------------------------
     private void onFilePicked(@NonNull Uri uri) {
-        PortFragment fragment = currentFragment();
-        if (fragment == null || !fragment.isPortOpen()) {
+        if (!currentControl().isOpen()) {
             Toast.makeText(this, R.string.port_not_open, Toast.LENGTH_SHORT).show();
             return;
         }
         new Thread(() -> {
             byte[] data;
+            boolean tooLarge = false;
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 if (in == null) {
-                    throw new IOException("无法打开文件");
+                    throw new IOException("Unable to open input stream");
                 }
                 ByteArrayOutputStream bos = new ByteArrayOutputStream();
                 byte[] buffer = new byte[8192];
+                int total = 0;
                 int n;
                 while ((n = in.read(buffer)) > 0) {
+                    total += n;
+                    if (total > MAX_FILE_SEND_BYTES) {
+                        tooLarge = true;
+                        break;
+                    }
                     bos.write(buffer, 0, n);
                 }
-                data = bos.toByteArray();
+                data = tooLarge ? null : bos.toByteArray();
             } catch (IOException | OutOfMemoryError e) {
-                e.printStackTrace();
+                Log.w(TAG, "Failed to read picked file", e);
                 runOnUiThread(() -> {
                     if (!isFinishing() && !isDestroyed()) {
                         Toast.makeText(this, getString(R.string.file_read_failed),
@@ -560,15 +791,20 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
                 });
                 return;
             }
+            final boolean exceeded = tooLarge;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed() || getSupportFragmentManager().isStateSaved()) {
                     return;
                 }
-                if (data.length == 0) {
+                if (exceeded) {
+                    Toast.makeText(this, getString(R.string.file_too_large, MAX_FILE_SEND_MB),
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (data == null || data.length == 0) {
                     Toast.makeText(this, getString(R.string.file_empty), Toast.LENGTH_SHORT).show();
                     return;
                 }
-                // 文件数据存静态暂存位（MB 级不能进 Bundle），由参数对话框消费
                 FileSendConfigDialogFragment.setPendingData(data);
                 FileSendConfigDialogFragment dialog = new FileSendConfigDialogFragment();
                 Bundle args = new Bundle();
@@ -581,13 +817,13 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
     }
 
     /** 由 FileSendConfigDialogFragment 在参数确认后调用 */
-    public void startFileSend(byte[] data, int chunk, int interval) {
+    @Override
+    public void startFileSend(@NonNull byte[] data, int chunk, int interval) {
         SerialControl control = currentControl();
-        if (control == null || !control.isOpen()) {
+        if (!control.isOpen()) {
             Toast.makeText(this, R.string.port_not_open, Toast.LENGTH_SHORT).show();
             return;
         }
-        // 发送任务独立于 Activity 生命周期：转屏时发送继续、进度对话框自动恢复
         FileSendTask task = FileSendTask.start(this, control,
                 binding.viewPager.getCurrentItem(), data, chunk, interval);
         if (task == null) {
@@ -598,34 +834,35 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
     }
 
     //----------------------------------------------------
-    // 保存日志（SAF）
+    // 保存日志（SAF）：基于会话层快照导出，跨转屏重建不丢失
     //----------------------------------------------------
     private void saveCurrentLog() {
-        PortFragment fragment = currentFragment();
-        if (fragment == null) {
-            return;
-        }
-        String text = fragment.exportLogText();
-        if (text.isEmpty()) {
+        int portIndex = binding.viewPager.getCurrentItem();
+        if (!session.hasLogs(portIndex)) {
             Toast.makeText(this, getString(R.string.log_empty), Toast.LENGTH_SHORT).show();
             return;
         }
-        pendingLogText = text;
+        pendingSavePortIndex = portIndex;
         String name = "serial_log_"
                 + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault())
-                .format(new Date()) + ".txt";
+                        .format(new Date()) + ".txt";
         logSaver.launch(name);
     }
 
     private void onSaveLogTarget(@NonNull Uri uri) {
-        final String text = pendingLogText;
-        pendingLogText = null;
+        final int portIndex = pendingSavePortIndex >= 0 && pendingSavePortIndex < PortPagerAdapter.PORT_COUNT
+                ? pendingSavePortIndex : binding.viewPager.getCurrentItem();
+        pendingSavePortIndex = -1;
+        final boolean showTimestamp = settings.showTimestamp;
+        final boolean hexMode = settings.hexMode;
         new Thread(() -> {
+            List<ComBean> snapshot = session.getLogsSnapshot(portIndex);
+            String text = LogFormatter.exportAll(snapshot, showTimestamp, hexMode);
             try (OutputStream out = getContentResolver().openOutputStream(uri)) {
                 if (out == null) {
-                    throw new IOException("无法创建文件");
+                    throw new IOException("Unable to open output stream");
                 }
-                out.write(text != null ? text.getBytes() : new byte[0]);
+                out.write(text.getBytes(StandardCharsets.UTF_8));
                 runOnUiThread(() -> {
                     if (!isFinishing() && !isDestroyed()) {
                         Toast.makeText(this, getString(R.string.save_ok),
@@ -633,7 +870,7 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
                     }
                 });
             } catch (IOException e) {
-                e.printStackTrace();
+                Log.w(TAG, "Failed to export log", e);
                 runOnUiThread(() -> {
                     if (!isFinishing() && !isDestroyed()) {
                         Toast.makeText(this, getString(R.string.save_failed),
@@ -644,7 +881,6 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
         }, "log-save").start();
     }
 
-    //----------------------------------------------------
     @Override
     protected void onPause() {
         saveSettings();
@@ -653,6 +889,11 @@ public class ComAssistantActivity extends AppCompatActivity implements PortFragm
 
     @Override
     protected void onDestroy() {
+        if (fastOverflowPopup != null && fastOverflowPopup.isShowing()) {
+            fastOverflowPopup.dismiss();
+        }
+        fastOverflowPopup = null;
+        session.setUnreadListener(null);
         // 转屏重建（isFinishing=false）时保持串口连接，由会话层持有；
         // 真正退出应用（isFinishing=true）时关闭并释放端口，避免后台进程占用设备
         if (isFinishing()) {

@@ -12,10 +12,6 @@ import android.text.TextWatcher;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.ArrayAdapter;
-import android.widget.CheckBox;
-import android.widget.EditText;
-import android.widget.LinearLayout;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
@@ -24,16 +20,15 @@ import androidx.fragment.app.Fragment;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
-import com.github.ideastudios.ComAssistantActivity;
 import com.github.ideastudios.R;
 import com.github.ideastudios.bean.AppSettings;
 import com.github.ideastudios.bean.ComBean;
 import com.github.ideastudios.bean.QuickCommand;
-import com.github.ideastudios.databinding.DialogPortConfigBinding;
 import com.github.ideastudios.databinding.FragmentPortBinding;
 import com.github.ideastudios.serial.SerialConfig;
 import com.github.ideastudios.serial.SerialControl;
 import com.github.ideastudios.serial.SerialSession;
+import com.github.ideastudios.serialport.SerialPortException;
 import com.github.ideastudios.serialport.UsbSerialConnection;
 import com.github.ideastudios.util.MyFunc;
 import com.google.android.material.chip.Chip;
@@ -41,18 +36,15 @@ import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 单个串口页：状态行 + 快捷命令 + TX/RX 着色日志 + 发送区 + 自动发送
  */
 public class PortFragment extends Fragment {
-
-    /** 未读帧数变化回调（Tab 徽标） */
-    public interface UnreadListener {
-        void onUnreadChanged(int portIndex, int unread);
-    }
 
     private static final String ARG_INDEX = "port_index";
     private static final String STATE_SEND_TEXT = "send_text";
@@ -63,6 +55,7 @@ public class PortFragment extends Fragment {
 
     private int portIndex;
     private FragmentPortBinding binding;
+    private PortHost host;
     private LogAdapter adapter;
     private AppSettings settings;
     private SerialControl helper;
@@ -74,15 +67,43 @@ public class PortFragment extends Fragment {
     private boolean autoScroll = true;
     private boolean focusMode;
     private boolean syncingHex;
-    /** UI 数据监听者（同一实例，attach/detach 需做身份比对） */
-    private final SerialSession.OnDataListener uiListener = this::onSerialData;
+    private boolean syncingAuto;
+    private long lastRenderedRx = -1;
+    private long lastRenderedTx = -1;
 
+    /** UI 数据与断连监听者（同一实例，attach/detach 需做身份比对） */
+    private final SerialSession.UiPortListener uiListener = new SerialSession.UiPortListener() {
+        @Override
+        public void onSerialData(@NonNull ComBean bean) {
+            handleIncomingBean(bean);
+        }
+
+        @Override
+        public void onPortDisconnected() {
+            uiHandler.post(() -> {
+                if (binding != null) {
+                    refreshPortState();
+                }
+            });
+        }
+    };
+
+    @NonNull
     public static PortFragment newInstance(int index) {
         PortFragment fragment = new PortFragment();
         Bundle args = new Bundle();
         args.putInt(ARG_INDEX, index);
         fragment.setArguments(args);
         return fragment;
+    }
+
+    @Override
+    public void onAttach(@NonNull Context context) {
+        super.onAttach(context);
+        if (!(context instanceof PortHost)) {
+            throw new IllegalStateException("Host activity must implement PortHost");
+        }
+        host = (PortHost) context;
     }
 
     @Override
@@ -102,10 +123,9 @@ public class PortFragment extends Fragment {
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
-        ComAssistantActivity activity = (ComAssistantActivity) requireActivity();
-        settings = activity.getSettings();
+        settings = host.getSettings();
         session = SerialSession.get(requireContext().getApplicationContext());
-        helper = activity.getSerialControl(portIndex);
+        helper = host.getSerialControl(portIndex);
 
         // 日志列表
         adapter = new LogAdapter(this::showEntryMenu);
@@ -135,10 +155,12 @@ public class PortFragment extends Fragment {
 
         // 状态行
         binding.buttonOpen.setOnClickListener(v -> togglePort());
-        binding.buttonConfig.setOnClickListener(v -> showConfigDialog());
+        binding.buttonConfig.setOnClickListener(v ->
+                PortConfigDialogHelper.show(requireContext(), host, portIndex,
+                        helper.isOpen(), this::updatePortInfo));
         updatePortInfo();
-        updateOpenState(false);
-        updateCounters();
+        updateOpenState(helper.isOpen());
+        updateCountersIfNeeded(true);
 
         // Hex 模式（全局显示选项）
         binding.switchHex.setChecked(settings.hexMode);
@@ -151,26 +173,33 @@ public class PortFragment extends Fragment {
             if (helper.isOpen() && binding.switchAuto.isChecked()) {
                 updateLoopData();
             }
-            activity.saveSettings();
+            host.saveSettings();
+            host.notifyGlobalSettingsChanged();
         });
 
-        // 发送
+        // 发送 / 清屏 / 专注模式
         binding.buttonSend.setOnClickListener(v -> sendCurrent());
-
-        // 清屏：只清当前 Tab 的日志
         binding.buttonClearLog.setOnClickListener(v -> clearLog());
-
-        // 专注模式：整屏只保留日志，便于阅读；各 Tab 独立
         binding.buttonFocus.setOnClickListener(v -> setFocusMode(!focusMode));
 
         // 自动发送
         binding.editTextInterval.setText(
                 String.valueOf(settings.ports[portIndex].autoSendIntervalMs));
         binding.switchAuto.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (syncingAuto) {
+                return;
+            }
             if (isChecked) {
                 if (!helper.isOpen()) {
-                    buttonView.setChecked(false);
+                    setAutoSwitchCheckedSilently(false);
                     toast(getString(R.string.port_not_open));
+                    return;
+                }
+                String sendText = binding.editTextSend.getText() != null
+                        ? binding.editTextSend.getText().toString() : "";
+                if (binding.switchHex.isChecked() && !MyFunc.isValidHex(sendText)) {
+                    setAutoSwitchCheckedSilently(false);
+                    toast(getString(R.string.invalid_hex));
                     return;
                 }
                 updateLoopData();
@@ -209,6 +238,7 @@ public class PortFragment extends Fragment {
             binding.editTextSend.setText(savedInstanceState.getString(STATE_SEND_TEXT, ""));
             setFocusMode(savedInstanceState.getBoolean(STATE_FOCUS_MODE, false));
         }
+        refreshPortState();
     }
 
     @Override
@@ -220,9 +250,9 @@ public class PortFragment extends Fragment {
         startFlush();
     }
 
-    /** 同步多 Tab 共享的全局配置（Hex 模式、快捷命令库） */
-    private void syncGlobalSettings() {
-        if (binding == null) {
+    /** 同步多 Tab 共享的全局配置（Hex 模式、时间戳显示、快捷命令库） */
+    public void syncGlobalSettings() {
+        if (binding == null || settings == null) {
             return;
         }
         if (binding.switchHex.isChecked() != settings.hexMode) {
@@ -232,8 +262,12 @@ public class PortFragment extends Fragment {
             } finally {
                 syncingHex = false;
             }
+            if (helper != null && helper.isOpen() && binding.switchAuto.isChecked()) {
+                updateLoopData();
+            }
         }
         adapter.setDisplayMode(settings.hexMode ? LogAdapter.MODE_HEX : LogAdapter.MODE_TXT);
+        adapter.setShowTimestamp(settings.showTimestamp);
         buildChips();
     }
 
@@ -246,7 +280,7 @@ public class PortFragment extends Fragment {
     @Override
     public void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
-        if (binding != null) {
+        if (binding != null && binding.editTextSend.getText() != null) {
             outState.putString(STATE_SEND_TEXT, binding.editTextSend.getText().toString());
         }
         outState.putBoolean(STATE_FOCUS_MODE, focusMode);
@@ -263,14 +297,20 @@ public class PortFragment extends Fragment {
         super.onDestroyView();
     }
 
+    @Override
+    public void onDetach() {
+        host = null;
+        super.onDetach();
+    }
+
     //----------------------------------------------------
     // 数据接收（读线程回调：bean 已由会话层写入日志）
     //----------------------------------------------------
-    private void onSerialData(ComBean bean) {
+    private void handleIncomingBean(@NonNull ComBean bean) {
         List<ComBean> drain = null;
         synchronized (pending) {
             pending.add(bean);
-            // 后台页（非当前 Tab）flush 暂停时防止无限积压，达到阈值直接排水入库
+            // 后台页（非当前 Tab）flush 暂停时防止无限积压，达到阈值直接排水入列表
             if (pending.size() >= PENDING_DRAIN_THRESHOLD) {
                 drain = new ArrayList<>(pending);
                 pending.clear();
@@ -282,23 +322,14 @@ public class PortFragment extends Fragment {
                 if (binding != null) {
                     adapter.append(batch);
                     adapter.trimTo(MAX_ENTRIES);
-                    updateCounters();
-                }
-            });
-        }
-        if (!isResumed()) {
-            session.bumpUnread(portIndex);
-            uiHandler.post(() -> {
-                if (getActivity() instanceof UnreadListener) {
-                    ((UnreadListener) getActivity()).onUnreadChanged(
-                            portIndex, session.getUnread(portIndex));
+                    updateCountersIfNeeded(false);
                 }
             });
         }
     }
 
     //----------------------------------------------------
-    // 批量刷新（合并高频数据到列表）
+    // 批量刷新（合并高频数据到列表，并实时刷新自动发送 TX 计数）
     //----------------------------------------------------
     private void startFlush() {
         stopFlush();
@@ -322,8 +353,9 @@ public class PortFragment extends Fragment {
                         binding.recyclerLog.scrollToPosition(
                                 Math.max(adapter.getItemCount() - 1, 0));
                     }
-                    updateCounters();
                 }
+                // 自动发送在后台写串口时可能无日志入队，需独立检查字节计数变化
+                updateCountersIfNeeded(false);
                 uiHandler.postDelayed(this, FLUSH_INTERVAL_MS);
             }
         };
@@ -341,7 +373,9 @@ public class PortFragment extends Fragment {
     // 打开/关闭串口（含 USB 权限引导）
     //----------------------------------------------------
     private void togglePort() {
-        ComAssistantActivity activity = (ComAssistantActivity) requireActivity();
+        if (host == null) {
+            return;
+        }
         if (helper.isOpen()) {
             helper.close();
             refreshPortState();
@@ -350,15 +384,16 @@ public class PortFragment extends Fragment {
         SerialConfig config = settings.ports[portIndex];
         helper.setConfig(config);
         if (config.driverType == SerialConfig.DRIVER_USB) {
-            UsbSerialConnection.UsbPortInfo info = findUsbInfo(config);
+            UsbSerialConnection.UsbPortInfo info =
+                    UsbSerialConnection.findMatchingPort(host.listUsbPortInfos(), config);
             if (info == null) {
                 toast(getString(R.string.usb_no_match));
                 return;
             }
             if (!info.hasPermission) {
-                activity.requestUsbPermission(info.device, granted -> {
-                    if (!isAdded()) {
-                        return; // 授权弹窗期间页面已销毁
+                host.requestUsbPermission(info.device, granted -> {
+                    if (!isAdded() || host == null) {
+                        return;
                     }
                     if (granted) {
                         doOpen();
@@ -372,45 +407,55 @@ public class PortFragment extends Fragment {
         doOpen();
     }
 
-    private UsbSerialConnection.UsbPortInfo findUsbInfo(SerialConfig config) {
-        UsbSerialConnection.UsbPortInfo fallback = null;
-        boolean hasDevicePath = config.usbDevicePath != null && !config.usbDevicePath.isEmpty();
-        for (UsbSerialConnection.UsbPortInfo info :
-                ((ComAssistantActivity) requireActivity()).listUsbPortInfos()) {
-            if (info.device.getVendorId() == config.usbVid
-                    && info.device.getProductId() == config.usbPid
-                    && info.portIndex == config.usbPortIndex) {
-                if (hasDevicePath && config.usbDevicePath.equals(info.device.getDeviceName())) {
-                    return info;
-                }
-                if (fallback == null) {
-                    fallback = info;
-                }
-            }
-        }
-        return fallback;
-    }
-
     private void doOpen() {
+        if (host == null) {
+            return;
+        }
         try {
             helper.open();
             updateOpenState(true);
-            updateCounters();
+            updateCountersIfNeeded(true);
             toast(getString(R.string.open_ok));
         } catch (SecurityException e) {
-            ((ComAssistantActivity) requireActivity()).showPortError(
+            host.showPortError(
                     getString(R.string.open_fail),
                     getString(R.string.err_no_rw_permission));
+        } catch (SerialPortException e) {
+            host.showPortError(
+                    getString(R.string.open_fail),
+                    localizeSerialError(e));
         } catch (IOException e) {
-            ((ComAssistantActivity) requireActivity()).showPortError(
+            host.showPortError(
                     getString(R.string.open_fail),
                     e.getMessage() != null ? e.getMessage() : getString(R.string.err_unknown));
         }
     }
 
+    @NonNull
+    private String localizeSerialError(@NonNull SerialPortException e) {
+        String detail = e.getDetail() != null ? e.getDetail() : "";
+        switch (e.getReason()) {
+            case PATH_EMPTY:
+                return getString(R.string.err_path_empty);
+            case PATH_INVALID:
+                return getString(R.string.err_path_invalid, detail);
+            case PATH_ILLEGAL_CHAR:
+                return getString(R.string.err_path_illegal_char, detail);
+            case PATH_TRAVERSAL:
+                return getString(R.string.err_path_traversal, detail);
+            case NATIVE_OPEN_FAILED:
+                return getString(R.string.err_native_open_failed, detail);
+            case PORT_NOT_OPEN:
+                return getString(R.string.port_not_open);
+            case STREAM_ENDED:
+                return getString(R.string.err_stream_ended);
+            default:
+                return e.getMessage() != null ? e.getMessage() : getString(R.string.err_unknown);
+        }
+    }
+
     private void updateOpenState(boolean open) {
         binding.buttonOpen.setText(open ? R.string.close_port : R.string.open_port);
-        // 打开时用错误色提示"运行中，点击停止"，关闭时回到品牌主色
         int color = MaterialColors.getColor(binding.buttonOpen,
                 open ? com.google.android.material.R.attr.colorError
                         : com.google.android.material.R.attr.colorPrimary);
@@ -418,20 +463,33 @@ public class PortFragment extends Fragment {
     }
 
     private void updatePortInfo() {
+        if (binding == null || settings == null) {
+            return;
+        }
         SerialConfig c = settings.ports[portIndex];
-        String device = c.driverType == SerialConfig.DRIVER_USB ? c.usbDeviceName : c.devicePath;
-        binding.textPortInfo.setText(device + " · " + c.describe());
+        binding.textPortInfo.setText(
+                String.format(Locale.US, "%s · %s", c.getDisplayDeviceName(), c.describe()));
     }
 
-    private void updateCounters() {
-        binding.textCounter.setText("RX " + helper.getRxCount() + " / TX " + helper.getTxCount());
+    private void updateCountersIfNeeded(boolean force) {
+        if (binding == null || helper == null) {
+            return;
+        }
+        long rx = helper.getRxCount();
+        long tx = helper.getTxCount();
+        if (force || rx != lastRenderedRx || tx != lastRenderedTx) {
+            lastRenderedRx = rx;
+            lastRenderedTx = tx;
+            binding.textCounter.setText(String.format(Locale.US, "RX %d / TX %d", rx, tx));
+        }
     }
 
     //----------------------------------------------------
     // 发送
     //----------------------------------------------------
     private void sendCurrent() {
-        String text = binding.editTextSend.getText().toString();
+        CharSequence raw = binding.editTextSend.getText();
+        String text = raw != null ? raw.toString() : "";
         if (text.isEmpty()) {
             return;
         }
@@ -444,7 +502,7 @@ public class PortFragment extends Fragment {
             return;
         }
         byte[] data = binding.switchHex.isChecked()
-                ? MyFunc.HexToByteArr(text) : text.getBytes();
+                ? MyFunc.HexToByteArr(text) : text.getBytes(StandardCharsets.UTF_8);
         if (data.length == 0) {
             return;
         }
@@ -453,7 +511,7 @@ public class PortFragment extends Fragment {
         }
     }
 
-    private void sendCommand(QuickCommand cmd) {
+    private void sendCommand(@NonNull QuickCommand cmd) {
         if (!helper.isOpen()) {
             toast(getString(R.string.port_not_open));
             return;
@@ -462,7 +520,9 @@ public class PortFragment extends Fragment {
             toast(getString(R.string.invalid_hex));
             return;
         }
-        byte[] data = cmd.isHex ? MyFunc.HexToByteArr(cmd.content) : cmd.content.getBytes();
+        byte[] data = cmd.isHex
+                ? MyFunc.HexToByteArr(cmd.content)
+                : cmd.content.getBytes(StandardCharsets.UTF_8);
         if (cmd.appendNewline) {
             byte[] withNewline = new byte[data.length + 2];
             System.arraycopy(data, 0, withNewline, 0, data.length);
@@ -470,19 +530,24 @@ public class PortFragment extends Fragment {
             withNewline[data.length + 1] = 0x0A;
             data = withNewline;
         }
+        if (data.length == 0) {
+            return;
+        }
         if (helper.send(data)) {
             logTx(data);
         }
     }
 
     /** 发送完成后补一条 TX 日志（走会话层：转屏后由新页面渲染） */
-    public void logTx(byte[] data) {
-        session.log(portIndex, new ComBean(settings.ports[portIndex].devicePath, data, data.length,
+    public void logTx(@NonNull byte[] ownedData) {
+        session.log(portIndex, ComBean.fromOwnedBytes(
+                helper.getConfig().devicePath, ownedData,
                 ComBean.DIR_TX, System.currentTimeMillis()));
     }
 
     private void updateLoopData() {
-        String text = binding.editTextSend.getText().toString();
+        CharSequence raw = binding.editTextSend.getText();
+        String text = raw != null ? raw.toString() : "";
         if (binding.switchHex.isChecked()) {
             helper.setHexLoopData(text);
         } else {
@@ -491,235 +556,67 @@ public class PortFragment extends Fragment {
     }
 
     private int parseInterval() {
+        CharSequence raw = binding.editTextInterval.getText();
+        if (raw == null) {
+            return 500;
+        }
         try {
-            int value = Integer.parseInt(binding.editTextInterval.getText().toString());
+            int value = Integer.parseInt(raw.toString());
             return value > 0 ? value : 500;
-        } catch (Exception e) {
+        } catch (NumberFormatException e) {
             return 500;
         }
     }
 
+    private void setAutoSwitchCheckedSilently(boolean checked) {
+        if (binding == null || binding.switchAuto.isChecked() == checked) {
+            return;
+        }
+        syncingAuto = true;
+        try {
+            binding.switchAuto.setChecked(checked);
+        } finally {
+            syncingAuto = false;
+        }
+    }
+
     //----------------------------------------------------
-    // 快捷命令
+    // 快捷命令条
     //----------------------------------------------------
     private void buildChips() {
+        if (binding == null || host == null) {
+            return;
+        }
         binding.chipGroupCommands.removeAllViews();
+        Context ctx = requireContext();
         for (final QuickCommand cmd : settings.commands) {
-            Chip chip = new Chip(requireContext());
+            Chip chip = new Chip(ctx);
             chip.setText(cmd.name);
             chip.setCloseIconVisible(false);
             chip.setOnClickListener(v -> sendCommand(cmd));
             chip.setOnLongClickListener(v -> {
-                showCommandEditor(cmd);
+                if (host != null) {
+                    QuickCommandDialogHelper.show(ctx, host, cmd, this::buildChips);
+                }
                 return true;
             });
             binding.chipGroupCommands.addView(chip);
         }
-        Chip addChip = new Chip(requireContext());
+        Chip addChip = new Chip(ctx);
         addChip.setText(R.string.chip_add);
         addChip.setCloseIconVisible(false);
-        addChip.setOnClickListener(v -> showCommandEditor(null));
+        addChip.setOnClickListener(v -> {
+            if (host != null) {
+                QuickCommandDialogHelper.show(ctx, host, null, this::buildChips);
+            }
+        });
         binding.chipGroupCommands.addView(addChip);
-    }
-
-    private void showCommandEditor(@Nullable final QuickCommand existing) {
-        Context ctx = requireContext();
-        int pad = (int) (16 * getResources().getDisplayMetrics().density);
-        LinearLayout box = new LinearLayout(ctx);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(pad, pad / 2, pad, 0);
-
-        final EditText etName = new EditText(ctx);
-        etName.setHint(getString(R.string.cmd_name_hint));
-        final EditText etContent = new EditText(ctx);
-        etContent.setHint(getString(R.string.cmd_content_hint));
-        final CheckBox cbHex = new CheckBox(ctx);
-        cbHex.setText(getString(R.string.cmd_hex_label));
-        final CheckBox cbNew = new CheckBox(ctx);
-        cbNew.setText(getString(R.string.cmd_newline_label));
-        box.addView(etName);
-        box.addView(etContent);
-        box.addView(cbHex);
-        box.addView(cbNew);
-
-        if (existing != null) {
-            etName.setText(existing.name);
-            etContent.setText(existing.content);
-            cbHex.setChecked(existing.isHex);
-            cbNew.setChecked(existing.appendNewline);
-        }
-
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(ctx)
-                .setTitle(getString(existing == null ? R.string.cmd_add : R.string.cmd_edit))
-                .setView(box)
-                .setPositiveButton(getString(R.string.dialog_save), (dialog, which) -> {
-                    QuickCommand cmd = existing != null ? existing : new QuickCommand();
-                    cmd.name = etName.getText().toString().trim();
-                    cmd.content = etContent.getText().toString();
-                    if (cmd.name.isEmpty()) {
-                        cmd.name = cmd.content.length() > 8
-                                ? cmd.content.substring(0, 8) : cmd.content;
-                    }
-                    cmd.isHex = cbHex.isChecked();
-                    cmd.appendNewline = cbNew.isChecked();
-                    if (existing == null) {
-                        settings.commands.add(cmd);
-                    }
-                    ((ComAssistantActivity) requireActivity()).saveSettings();
-                    buildChips();
-                })
-                .setNegativeButton(getString(R.string.dialog_cancel), null);
-        if (existing != null) {
-            builder.setNeutralButton(getString(R.string.dialog_delete), (dialog, which) -> {
-                settings.commands.remove(existing);
-                ((ComAssistantActivity) requireActivity()).saveSettings();
-                buildChips();
-            });
-        }
-        builder.show();
-    }
-
-    //----------------------------------------------------
-    // 端口配置对话框
-    //----------------------------------------------------
-    private void showConfigDialog() {
-        ComAssistantActivity activity = (ComAssistantActivity) requireActivity();
-        final SerialConfig config = settings.ports[portIndex];
-        DialogPortConfigBinding d = DialogPortConfigBinding.inflate(getLayoutInflater());
-
-        // 模式
-        d.radioNative.setChecked(config.driverType == SerialConfig.DRIVER_NATIVE);
-        d.radioUsb.setChecked(config.driverType == SerialConfig.DRIVER_USB);
-
-        // 设备列表
-        final List<String> nativePaths = activity.listNativeDevicePaths();
-        final List<UsbSerialConnection.UsbPortInfo> usbInfos = activity.listUsbPortInfos();
-        List<String> usbNames = new ArrayList<>();
-        for (UsbSerialConnection.UsbPortInfo info : usbInfos) {
-            usbNames.add(info.displayName);
-        }
-        if (usbNames.isEmpty()) {
-            usbNames.add(getString(R.string.usb_none));
-        }
-        final ArrayAdapter<String> nativeAdapter =
-                spinnerAdapter(nativePaths.toArray(new String[0]));
-        final ArrayAdapter<String> usbAdapter = spinnerAdapter(usbNames.toArray(new String[0]));
-
-        Runnable applyDeviceAdapter = () -> {
-            boolean usb = d.radioUsb.isChecked();
-            d.spinnerDevice.setAdapter(usb ? usbAdapter : nativeAdapter);
-            d.editTextManualPath.setEnabled(!usb);
-        };
-        applyDeviceAdapter.run();
-        if (config.driverType == SerialConfig.DRIVER_NATIVE) {
-            int sel = nativePaths.indexOf(config.devicePath);
-            if (sel >= 0) {
-                d.spinnerDevice.setSelection(sel);
-            }
-        } else {
-            int fallbackIdx = -1;
-            boolean hasDevicePath = config.usbDevicePath != null && !config.usbDevicePath.isEmpty();
-            for (int i = 0; i < usbInfos.size(); i++) {
-                UsbSerialConnection.UsbPortInfo info = usbInfos.get(i);
-                if (info.device.getVendorId() == config.usbVid
-                        && info.device.getProductId() == config.usbPid
-                        && info.portIndex == config.usbPortIndex) {
-                    if (hasDevicePath && config.usbDevicePath.equals(info.device.getDeviceName())) {
-                        fallbackIdx = i;
-                        break;
-                    }
-                    if (fallbackIdx < 0) {
-                        fallbackIdx = i;
-                    }
-                }
-            }
-            if (fallbackIdx >= 0) {
-                d.spinnerDevice.setSelection(fallbackIdx);
-            }
-        }
-        d.radioGroupMode.setOnCheckedChangeListener((group, checkedId) -> applyDeviceAdapter.run());
-
-        // 波特率
-        final String[] bauds = getResources().getStringArray(R.array.baudrates_value);
-        d.spinnerBaud.setAdapter(spinnerAdapter(bauds));
-        for (int i = 0; i < bauds.length; i++) {
-            if (bauds[i].equals(String.valueOf(config.baudRate))) {
-                d.spinnerBaud.setSelection(i);
-                break;
-            }
-        }
-
-        // 参数
-        d.spinnerDataBits.setAdapter(spinnerAdapter(new String[]{"5", "6", "7", "8"}));
-        d.spinnerDataBits.setSelection(Math.max(0, Math.min(3, config.dataBits - 5)));
-        d.spinnerParity.setAdapter(
-                spinnerAdapter(getResources().getStringArray(R.array.parity_options)));
-        d.spinnerParity.setSelection(Math.max(0, Math.min(4, config.parity)));
-        d.spinnerStopBits.setAdapter(spinnerAdapter(new String[]{"1", "2"}));
-        d.spinnerStopBits.setSelection(config.stopBits == 2 ? 1 : 0);
-        d.spinnerFlow.setAdapter(
-                spinnerAdapter(getResources().getStringArray(R.array.flow_options)));
-        d.spinnerFlow.setSelection(Math.max(0, Math.min(2, config.flowControl)));
-
-        new MaterialAlertDialogBuilder(requireContext())
-                .setTitle(getString(R.string.dialog_port_settings))
-                .setView(d.getRoot())
-                .setPositiveButton(getString(R.string.dialog_ok), (dialog, which) -> {
-                    boolean wasOpen = helper.isOpen();
-                    config.driverType = d.radioUsb.isChecked()
-                            ? SerialConfig.DRIVER_USB : SerialConfig.DRIVER_NATIVE;
-                    if (config.driverType == SerialConfig.DRIVER_NATIVE) {
-                        String manual = d.editTextManualPath.getText().toString().trim();
-                        if (!manual.isEmpty()) {
-                            config.devicePath = manual;
-                        } else if (!nativePaths.isEmpty()
-                                && d.spinnerDevice.getSelectedItemPosition() < nativePaths.size()) {
-                            config.devicePath = nativePaths.get(
-                                    d.spinnerDevice.getSelectedItemPosition());
-                        }
-                    } else if (!usbInfos.isEmpty()
-                            && d.spinnerDevice.getSelectedItemPosition() < usbInfos.size()) {
-                        UsbSerialConnection.UsbPortInfo info =
-                                usbInfos.get(d.spinnerDevice.getSelectedItemPosition());
-                        config.usbVid = info.device.getVendorId();
-                        config.usbPid = info.device.getProductId();
-                        config.usbPortIndex = info.portIndex;
-                        config.usbDevicePath = info.device.getDeviceName();
-                        String name = info.device.getProductName();
-                        config.usbDeviceName = name != null ? name : info.displayName;
-                        config.devicePath = info.displayName;
-                    }
-                    try {
-                        config.baudRate = Integer.parseInt(
-                                bauds[d.spinnerBaud.getSelectedItemPosition()]);
-                    } catch (Exception ignored) {
-                    }
-                    config.dataBits = d.spinnerDataBits.getSelectedItemPosition() + 5;
-                    config.parity = d.spinnerParity.getSelectedItemPosition();
-                    config.stopBits = d.spinnerStopBits.getSelectedItemPosition() == 1 ? 2 : 1;
-                    config.flowControl = d.spinnerFlow.getSelectedItemPosition();
-                    activity.saveSettings();
-                    updatePortInfo();
-                    activity.updateTabDeviceInfo(portIndex);
-                    if (wasOpen) {
-                        toast(getString(R.string.config_saved));
-                    }
-                })
-                .setNegativeButton(getString(R.string.dialog_cancel), null)
-                .show();
-    }
-
-    private ArrayAdapter<String> spinnerAdapter(String[] items) {
-        ArrayAdapter<String> adapter =
-                new ArrayAdapter<>(requireContext(), android.R.layout.simple_spinner_item, items);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        return adapter;
     }
 
     //----------------------------------------------------
     // 日志条目菜单（复制/分享）
     //----------------------------------------------------
-    private void showEntryMenu(ComBean entry) {
+    private void showEntryMenu(@NonNull ComBean entry) {
         String text = adapter.entryToText(entry);
         new MaterialAlertDialogBuilder(requireContext())
                 .setTitle(getString(R.string.log_entry))
@@ -728,8 +625,10 @@ public class PortFragment extends Fragment {
                             if (which == 0) {
                                 ClipboardManager cm = (ClipboardManager)
                                         requireContext().getSystemService(Context.CLIPBOARD_SERVICE);
-                                cm.setPrimaryClip(ClipData.newPlainText("serial", text));
-                                toast(getString(R.string.copied));
+                                if (cm != null) {
+                                    cm.setPrimaryClip(ClipData.newPlainText("serial", text));
+                                    toast(getString(R.string.copied));
+                                }
                             } else {
                                 Intent send = new Intent(Intent.ACTION_SEND);
                                 send.setType("text/plain");
@@ -749,35 +648,32 @@ public class PortFragment extends Fragment {
 
     /** 页面重新可见 / Tab 切回时清零未读计数 */
     public void markSeen() {
-        session.markSeen(portIndex);
-        if (getActivity() instanceof UnreadListener) {
-            ((UnreadListener) getActivity()).onUnreadChanged(portIndex, 0);
+        if (session != null) {
+            session.markSeen(portIndex);
+        }
+        if (host != null) {
+            host.onUnreadChanged(portIndex, 0);
         }
     }
 
-    /** 外部事件（如 USB 拔出）导致端口被关闭后，同步按钮与自动发送开关状态 */
+    /** 外部事件（如 USB 拔出、意外断连、转屏重建）后，无副作用地同步按钮与自动发送开关状态 */
     public void refreshPortState() {
         if (binding == null) {
             return;
         }
         boolean open = helper != null && helper.isOpen();
         updateOpenState(open);
-        if (!open && binding.switchAuto.isChecked()) {
-            binding.switchAuto.setChecked(false);
-        }
-        // UI 重建后同步自动发送开关的真实状态（会话层持有发送循环）
-        if (helper != null && helper.isAutoSending() != binding.switchAuto.isChecked()) {
-            binding.switchAuto.setChecked(helper.isAutoSending());
-        }
-        updateCounters();
+        boolean autoActive = open && helper.isAutoSending();
+        setAutoSwitchCheckedSilently(autoActive);
+        updateCountersIfNeeded(false);
     }
 
+    @NonNull
     public String exportLogText() {
-        return adapter.exportAllText();
+        return adapter != null ? adapter.exportAllText() : "";
     }
 
     public void clearLog() {
-        // 连同读线程尚未上屏的缓存与会话层日志一起清掉，避免清屏后旧数据又冒出来
         synchronized (pending) {
             pending.clear();
         }
@@ -793,7 +689,6 @@ public class PortFragment extends Fragment {
         binding.scrollCommands.setVisibility(gone);
         binding.rowSend.setVisibility(gone);
         binding.rowAutoSend.setVisibility(gone);
-        // 横屏双栏布局独有：隐藏整个右侧面板，日志占满全宽（竖屏布局中为 null）
         if (binding.sidePanel != null) {
             binding.sidePanel.setVisibility(gone);
         }
@@ -802,8 +697,10 @@ public class PortFragment extends Fragment {
                 enabled ? R.drawable.ic_fullscreen_exit : R.drawable.ic_fullscreen);
     }
 
-    private void toast(String msg) {
-        Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show();
+    private void toast(@NonNull String msg) {
+        if (isAdded()) {
+            Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show();
+        }
     }
 
     /** 简化版 TextWatcher */

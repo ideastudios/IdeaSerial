@@ -35,9 +35,10 @@ public class SerialPortFinder {
 
     private static final String TAG = "SerialPortFinder";
 
-    /** 常见串口设备名模式 */
-    private static final Pattern DEVICE_PATTERN =
-            Pattern.compile("^(ttyS\\d+|ttyUSB\\d+|ttyACM\\d+|ttyHS\\d+|ttyMT\\d+|ttyMSM\\d+|ttyHSL\\d+|ttyGS\\d+|rfcomm\\d+).*");
+    /** 常见板载与扩展串口设备名模式（自动排除虚拟终端 tty0..63 与内核调试台 ttyFIQ0） */
+    private static final Pattern DEVICE_PATTERN = Pattern.compile(
+            "^(ttyS|ttyUSB|ttyACM|ttyHS|ttyMT|ttyMSM|ttyHSL|ttyGS|ttyWK|ttyCH|ttyXRUSB|ttyAMA|ttymxc|ttySAC|ttyO|rfcomm)\\d+.*");
+    private static final int MAX_PROBE_INDEX = 16;
 
     /** 扫描 /dev 下所有串口设备，返回绝对路径列表 */
     public String[] getAllDevicesPath() {
@@ -46,8 +47,8 @@ public class SerialPortFinder {
         File[] files = dev.listFiles();
         if (files != null) {
             for (File file : files) {
-                if (DEVICE_PATTERN.matcher(file.getName()).find()) {
-                    Log.d(TAG, "Found new device: " + file);
+                if (DEVICE_PATTERN.matcher(file.getName()).matches()) {
+                    Log.d(TAG, "Found serial device: " + file);
                     devices.add(file.getAbsolutePath());
                 }
             }
@@ -57,29 +58,40 @@ public class SerialPortFinder {
             }
         }
 
-        // 兜底：解析 /proc/tty/drivers 中注册的串口驱动前缀
+        // 兜底（SELinux 限制遍历 /dev 目录时）：从 /proc/tty/drivers 提取驱动前缀并按序号探测真实节点
         return listFromProcDrivers();
     }
 
     private String[] listFromProcDrivers() {
-        List<String> devices = new ArrayList<>();
+        List<String> prefixes = new ArrayList<>();
         try (LineNumberReader r = new LineNumberReader(new FileReader("/proc/tty/drivers"))) {
             String l;
             while ((l = r.readLine()) != null) {
-                // 驱动名可能含空格，不能用 split 提取驱动名
                 String drivername = l.length() >= 0x15 ? l.substring(0, 0x15).trim() : l.trim();
+                if ("fiq-debugger".equals(drivername)) {
+                    continue;
+                }
                 String[] w = l.trim().split(" +");
-                if ((w.length >= 5) && (w[w.length - 1].equals("serial"))) {
-                    String devPath = w[w.length - 4];
-                    if (!devPath.startsWith("/")) {
-                        devPath = "/dev/" + devPath;
+                if ((w.length >= 5) && "serial".equals(w[w.length - 1])) {
+                    String devPrefix = w[w.length - 4];
+                    if (!devPrefix.startsWith("/")) {
+                        devPrefix = "/dev/" + devPrefix;
                     }
-                    Log.d(TAG, "Found new driver " + drivername + " on " + devPath);
-                    devices.add(devPath);
+                    prefixes.add(devPrefix);
                 }
             }
         } catch (IOException e) {
-            e.printStackTrace();
+            Log.w(TAG, "Failed to read /proc/tty/drivers", e);
+        }
+
+        List<String> devices = new ArrayList<>();
+        for (String prefix : prefixes) {
+            for (int i = 0; i < MAX_PROBE_INDEX; i++) {
+                File candidate = new File(prefix + i);
+                if (candidate.exists()) {
+                    devices.add(candidate.getAbsolutePath());
+                }
+            }
         }
         Collections.sort(devices);
         return devices.toArray(new String[0]);

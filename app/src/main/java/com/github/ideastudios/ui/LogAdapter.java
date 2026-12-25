@@ -1,25 +1,26 @@
 package com.github.ideastudios.ui;
 
-import android.text.SpannableString;
+import android.content.Context;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
+import androidx.annotation.ColorInt;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.github.ideastudios.R;
 import com.github.ideastudios.bean.ComBean;
-import com.github.ideastudios.util.MyFunc;
+import com.github.ideastudios.util.LogFormatter;
 
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * 串口日志列表适配器：TX/RX 方向着色、时间戳开关、Hex/Txt 渲染。
@@ -31,23 +32,35 @@ public class LogAdapter extends RecyclerView.Adapter<LogAdapter.ViewHolder> {
     public static final int MODE_HEX = 1;
 
     public interface OnEntryLongClickListener {
-        void onEntryLongClick(ComBean entry);
+        void onEntryLongClick(@NonNull ComBean entry);
     }
 
     private final List<ComBean> items = new ArrayList<>();
-    private final SimpleDateFormat timeFormat =
-            new SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault());
-    private final Date reusableDate = new Date();
     private int displayMode = MODE_TXT;
     private boolean showTimestamp = true;
+    @Nullable
     private final OnEntryLongClickListener longClickListener;
 
-    public LogAdapter(OnEntryLongClickListener longClickListener) {
+    private boolean colorsInitialized;
+    @ColorInt
+    private int colorTx;
+    @ColorInt
+    private int colorTime;
+
+    public LogAdapter(@Nullable OnEntryLongClickListener longClickListener) {
         this.longClickListener = longClickListener;
     }
 
+    private void ensureColors(@NonNull Context context) {
+        if (!colorsInitialized) {
+            colorTx = ContextCompat.getColor(context, R.color.log_tx);
+            colorTime = ContextCompat.getColor(context, R.color.log_time);
+            colorsInitialized = true;
+        }
+    }
+
     /** 追加一批日志，增量刷新 */
-    public void append(List<ComBean> batch) {
+    public void append(@NonNull List<ComBean> batch) {
         if (batch.isEmpty()) {
             return;
         }
@@ -66,8 +79,10 @@ public class LogAdapter extends RecyclerView.Adapter<LogAdapter.ViewHolder> {
     }
 
     public void clear() {
-        items.clear();
-        notifyDataSetChanged();
+        if (!items.isEmpty()) {
+            items.clear();
+            notifyDataSetChanged();
+        }
     }
 
     public void setDisplayMode(int mode) {
@@ -84,73 +99,63 @@ public class LogAdapter extends RecyclerView.Adapter<LogAdapter.ViewHolder> {
         }
     }
 
-    private String formatTime(long timeMillis) {
-        reusableDate.setTime(timeMillis);
-        return timeFormat.format(reusableDate);
-    }
-
     /** 条目转为纯文本（导出/分享用） */
-    public String entryToText(ComBean e) {
-        StringBuilder sb = new StringBuilder();
-        sb.append(e.direction == ComBean.DIR_TX ? "[TX] " : "[RX] ");
-        if (showTimestamp) {
-            sb.append(formatTime(e.timeMillis)).append(' ');
-        }
-        sb.append(displayMode == MODE_HEX ? MyFunc.ByteArrToHex(e.bRec) : new String(e.bRec));
-        return sb.toString();
+    @NonNull
+    public String entryToText(@NonNull ComBean e) {
+        return LogFormatter.formatEntry(e, showTimestamp, displayMode == MODE_HEX);
     }
 
     /** 全部日志导出为文本 */
+    @NonNull
     public String exportAllText() {
-        StringBuilder sb = new StringBuilder();
-        for (ComBean e : items) {
-            sb.append(entryToText(e)).append("\r\n");
-        }
-        return sb.toString();
+        return LogFormatter.exportAll(items, showTimestamp, displayMode == MODE_HEX);
     }
 
     @NonNull
     @Override
     public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+        ensureColors(parent.getContext());
         View view = LayoutInflater.from(parent.getContext())
                 .inflate(R.layout.item_log_entry, parent, false);
-        return new ViewHolder(view);
+        ViewHolder holder = new ViewHolder(view);
+        // 在 ViewHolder 创建时一次性绑定长按监听，避免每次 onBindViewHolder 分配新闭包
+        holder.text.setOnLongClickListener(v -> {
+            if (longClickListener == null) {
+                return false;
+            }
+            int pos = holder.getAdapterPosition();
+            if (pos != RecyclerView.NO_POSITION && pos < items.size()) {
+                longClickListener.onEntryLongClick(items.get(pos));
+                return true;
+            }
+            return false;
+        });
+        return holder;
     }
 
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
         ComBean entry = items.get(position);
-        holder.text.setText(buildSpan(entry, holder.text.getContext()));
-        holder.text.setOnLongClickListener(v -> {
-            if (longClickListener != null) {
-                longClickListener.onEntryLongClick(entry);
-                return true;
-            }
-            return false;
-        });
+        holder.text.setText(buildSpan(entry));
     }
 
     @NonNull
-    private CharSequence buildSpan(ComBean e, android.content.Context context) {
-        String prefix = e.direction == ComBean.DIR_TX ? "[TX] " : "[RX] ";
-        String time = showTimestamp ? formatTime(e.timeMillis) + " " : "";
-        String content = displayMode == MODE_HEX ? MyFunc.ByteArrToHex(e.bRec) : new String(e.bRec);
-        String plain = prefix + time + content;
-
-        SpannableString span = new SpannableString(plain);
+    private CharSequence buildSpan(@NonNull ComBean e) {
+        String prefix = e.direction == ComBean.DIR_TX
+                ? LogFormatter.PREFIX_TX : LogFormatter.PREFIX_RX;
+        SpannableStringBuilder sb = new SpannableStringBuilder(prefix);
         if (e.direction == ComBean.DIR_TX) {
-            // TX 方向着色，RX 保持默认文字色
-            span.setSpan(new ForegroundColorSpan(
-                            ContextCompat.getColor(context, R.color.log_tx)),
-                    0, prefix.length(), SpannableString.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new ForegroundColorSpan(colorTx),
+                    0, prefix.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
-        if (!time.isEmpty()) {
-            span.setSpan(new ForegroundColorSpan(
-                            ContextCompat.getColor(context, R.color.log_time)),
-                    prefix.length(), prefix.length() + time.length(),
-                    SpannableString.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (showTimestamp) {
+            int timeStart = sb.length();
+            sb.append(LogFormatter.formatTime(e.timeMillis)).append(' ');
+            sb.setSpan(new ForegroundColorSpan(colorTime),
+                    timeStart, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
-        return span;
+        sb.append(LogFormatter.formatPayload(e.bRec, displayMode == MODE_HEX));
+        return sb;
     }
 
     @Override

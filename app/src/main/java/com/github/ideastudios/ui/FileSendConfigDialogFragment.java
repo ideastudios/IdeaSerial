@@ -11,7 +11,6 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.fragment.app.DialogFragment;
 
-import com.github.ideastudios.ComAssistantActivity;
 import com.github.ideastudios.R;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
@@ -31,7 +30,7 @@ public class FileSendConfigDialogFragment extends DialogFragment {
 
     /** 待发送文件数据（同一时间只准备一份，发起发送或重新选文件时覆盖） */
     @Nullable
-    private static byte[] sPendingData;
+    private static volatile byte[] sPendingData;
 
     public static void setPendingData(@Nullable byte[] data) {
         sPendingData = data;
@@ -81,8 +80,7 @@ public class FileSendConfigDialogFragment extends DialogFragment {
                 .setView(box)
                 .setCancelable(true)
                 .setPositiveButton(getString(R.string.file_send_start), (dialog, which) -> {
-                    if (sPendingData != null && getActivity()
-                            instanceof ComAssistantActivity) {
+                    if (sPendingData != null && getActivity() instanceof PortHost) {
                         startSend();
                     }
                 })
@@ -98,7 +96,7 @@ public class FileSendConfigDialogFragment extends DialogFragment {
     }
 
     private void startSend() {
-        if (sPendingData == null || !(getActivity() instanceof ComAssistantActivity)) {
+        if (sPendingData == null || !(getActivity() instanceof PortHost)) {
             return;
         }
         byte[] data = sPendingData;
@@ -107,11 +105,11 @@ public class FileSendConfigDialogFragment extends DialogFragment {
                 requireArguments().getInt(ARG_CHUNK)), MAX_CHUNK));
         int interval = Math.max(0, Math.min(parse(etInterval,
                 requireArguments().getInt(ARG_INTERVAL)), MAX_INTERVAL));
-        ComAssistantActivity activity = (ComAssistantActivity) requireActivity();
-        activity.getSettings().fileSendChunkSize = chunk;
-        activity.getSettings().fileSendIntervalMs = interval;
-        activity.saveSettings();
-        activity.startFileSend(data, chunk, interval);
+        PortHost host = (PortHost) requireActivity();
+        host.getSettings().fileSendChunkSize = chunk;
+        host.getSettings().fileSendIntervalMs = interval;
+        host.saveSettings();
+        host.startFileSend(data, chunk, interval);
     }
 
     private static int parse(@Nullable EditText editText, int fallback) {
