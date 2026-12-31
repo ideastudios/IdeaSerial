@@ -1,5 +1,12 @@
 # 路线图 / Roadmap
 
+## ✅ v0.2.4 已完成
+
+- 安全与底层驱动加固：板载串口路径校验与 `su` 命令防注入转义（自动探测 `/system/xbin/su` 等多路径）、JNI 补齐 `O_NOCTTY`/`VMIN`/`tcflush` 及空指针保护、修复 `/proc/tty/drivers` 兜底探测并默认绑定板载真实串口节点
+- 稳定性与架构重构：活动串口配置快照隔离（开串口期修改配置不再污染当前连接）、意外断连自动释放并同步 UI 状态、修复 SAF 导出日志转屏写空文件问题、16MB 文件发送 OOM 防护、补齐 R8/ProGuard 保留规则、解耦 `PortHost` 与配置/命令弹窗
+- 性能与交互优化：查表法零装箱 Hex 编解码、`ArrayDeque` O(1) 日志环形队列、单次拷贝 `ComBean`、后台未读计数下沉至 `SerialSession`（常驻 View 减少 60%）、消除右上角溢出菜单黑色“更多选项”闪现并改用常驻复用轻量弹出菜单
+- 国际化完善：默认资源 `values/` 切换为英文、中文迁移至 `values-zh/`，底层串口/USB 异常文案全面本地化
+
 ## ✅ v0.2.3 已完成
 
 - 全新品牌 Logo 与 Banner：DB9 梯形串口外壳 + TX/RX 双向数字脉冲，新增 Android 13+ Material You 专用单色图标
